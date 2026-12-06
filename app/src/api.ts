@@ -1,0 +1,101 @@
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+
+export type AvTag =
+  | { kind: "sound"; file: string }
+  | { kind: "tts"; lang: string; voices: string[]; speed: number; text: string };
+
+export interface DeckNode {
+  id: number;
+  name: string;
+  full_name: string;
+  new_count: number;
+  learn_count: number;
+  review_count: number;
+  total_cards: number;
+  children: DeckNode[];
+}
+
+export interface CardView {
+  card_id: number;
+  note_id: number;
+  question: string;
+  answer: string;
+  question_av: AvTag[];
+  answer_av: AvTag[];
+  css: string;
+  ord: number;
+  deck_name: string;
+  autoplay: boolean;
+  intervals: [string, string, string, string];
+  queue: number;
+}
+
+export interface StudyCounts {
+  new_count: number;
+  learn_count: number;
+  review_count: number;
+}
+
+export interface HomeStats {
+  streak: number;
+  reviewed_today: number;
+  total_cards: number;
+}
+
+export interface ImportSummary {
+  notes_added: number;
+  notes_updated: number;
+  notes_skipped: number;
+  cards_added: number;
+  media_added: number;
+  decks: string[];
+}
+
+export interface NotetypeInfo {
+  id: number;
+  name: string;
+  kind: "normal" | "cloze";
+  fields: string[];
+}
+
+export interface DeckConfig {
+  id: number;
+  name: string;
+  new_per_day: number;
+  reviews_per_day: number;
+  learn_steps: number[];
+  relearn_steps: number[];
+  max_interval: number;
+  desired_retention: number;
+  fsrs_params: number[];
+  graduating_interval_good: number;
+  graduating_interval_easy: number;
+  autoplay: boolean;
+}
+
+export const api = {
+  deckTree: () => invoke<DeckNode[]>("deck_tree"),
+  homeStats: () => invoke<HomeStats>("home_stats"),
+  studyCounts: (deckId: number) => invoke<StudyCounts>("study_counts", { deckId }),
+  nextCard: (deckId: number) => invoke<CardView | null>("next_card", { deckId }),
+  answerCard: (cardId: number, rating: number, timeMs: number) =>
+    invoke<void>("answer_card", { cardId, rating, timeMs }),
+  suspendCard: (cardId: number) => invoke<void>("suspend_card", { cardId }),
+  importPackage: (path: string) => invoke<ImportSummary>("import_package", { path }),
+  notetypes: () => invoke<NotetypeInfo[]>("notetypes"),
+  addNote: (notetypeId: number, deckId: number, fields: string[], tags: string) =>
+    invoke<number>("add_note", { notetypeId, deckId, fields, tags }),
+  createDeck: (name: string) => invoke<number>("create_deck", { name }),
+  renameDeck: (deckId: number, name: string) => invoke<void>("rename_deck", { deckId, name }),
+  deleteDeck: (deckId: number) => invoke<void>("delete_deck", { deckId }),
+  deckConfig: (deckId: number) => invoke<DeckConfig>("deck_config", { deckId }),
+  setDeckConfig: (deckId: number, config: DeckConfig) => invoke<void>("set_deck_config", { deckId, config }),
+  takeStartupFile: () => invoke<string | null>("take_startup_file"),
+};
+
+/** Base URL where deck media (images, audio) is served. */
+export const mediaBase = convertFileSrc("", "ttmedia").replace(/\/?$/, "/");
+
+export function flattenDecks(nodes: DeckNode[], depth = 0): (DeckNode & { depth: number })[] {
+  return nodes.flatMap((n) => [{ ...n, depth }, ...flattenDecks(n.children, depth + 1)]);
+}

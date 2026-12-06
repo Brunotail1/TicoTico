@@ -121,6 +121,14 @@ pub struct StudyCounts {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct HomeStats {
+    /// Consecutive days with at least one review, ending today or yesterday.
+    pub streak: u32,
+    pub reviewed_today: u32,
+    pub total_cards: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct NotetypeInfo {
     pub id: i64,
     pub name: String,
@@ -723,6 +731,36 @@ impl Store {
             Ok(out)
         }
         build(self, &decks, None, &totals)
+    }
+
+    pub fn home_stats(&self) -> Result<HomeStats> {
+        let mut days: Vec<i64> = self
+            .conn
+            .prepare("select distinct id / 1000 from revlog where id > ? order by id desc")?
+            .query_map([(now_secs() - 400 * 86_400) * 1000], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(day_number)
+            .collect();
+        days.dedup();
+        let today = today();
+        let mut streak = 0u32;
+        let mut expect = if days.first() == Some(&today) { today } else { today - 1 };
+        for d in days {
+            if d == expect {
+                streak += 1;
+                expect -= 1;
+            } else if d < expect {
+                break;
+            }
+        }
+        let reviewed_today: u32 = self.conn.query_row(
+            "select coalesce(sum(new_done + rev_done), 0) from daily where day = ?",
+            [today],
+            |r| r.get(0),
+        )?;
+        let total_cards: u32 = self.conn.query_row("select count(*) from cards", [], |r| r.get(0))?;
+        Ok(HomeStats { streak, reviewed_today, total_cards })
     }
 
     // ------------------------------------------------------------ studying
