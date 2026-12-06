@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { mediaBase } from "../api";
+import font600 from "@fontsource/nunito/files/nunito-latin-600-normal.woff2?inline";
+import font800 from "@fontsource/nunito/files/nunito-latin-800-normal.woff2?inline";
 
 export type FrameMessage =
   | { type: "play"; av: string }
@@ -27,6 +29,27 @@ hr#answer { border: 0; border-top: 2px dashed #fed7aa; margin: 20px 0; }
 .tt-ok { color: #15803d; } .tt-bad { color: #b91c1c; text-decoration: line-through; } .tt-arrow { color: #78716c; font-size: 16px; }
 details.hint { display: inline-block; margin: 6px; } details.hint summary { cursor: pointer; color: #9a3412; font-weight: 700; }
 .tt-missing { color: #b91c1c; font-size: 14px; }
+`;
+
+/** Repaints any deck with the TicoTico look; deck layout and sizes stay. */
+const THEME_CSS = `
+@font-face { font-family: TTNunito; src: url(${font600}) format("woff2"); font-weight: 400 600; }
+@font-face { font-family: TTNunito; src: url(${font800}) format("woff2"); font-weight: 700 900; }
+html, body, body.card {
+  background: #ffffff !important; color: #1c1917 !important;
+  font-family: TTNunito, "Segoe UI", system-ui, sans-serif !important;
+}
+body :where(*:not(.replay-button):not(#typeans)) {
+  color: inherit !important; background-color: transparent !important; background-image: none !important;
+  font-family: inherit !important; text-shadow: none !important; border-color: #fed7aa !important;
+}
+body hr { border: 0 !important; border-top: 2px dashed #fed7aa !important; margin: 18px 0 !important; }
+body b:not(#tt), body strong:not(#tt), body .cloze:not(#tt) { color: #c2410c !important; }
+body i:not(#tt), body em:not(#tt) { color: #57534e !important; }
+body .tt-ok:not(#tt) { color: #15803d !important; }
+body .tt-bad:not(#tt) { color: #b91c1c !important; }
+body .tt-arrow:not(#tt) { color: #78716c !important; }
+body img { box-shadow: 0 4px 0 #fed7aa; }
 `;
 
 const BRIDGE = `
@@ -72,10 +95,10 @@ const BRIDGE = `
 })();
 `;
 
-function buildDoc(html: string, css: string, ord: number, side: "q" | "a", typed: string) {
+function buildDoc(html: string, css: string, ord: number, side: "q" | "a", typed: string, themed: boolean) {
   const safeTyped = JSON.stringify(typed).replace(/</g, "\\u003c");
   return `<!doctype html><html><head><meta charset="utf-8"><base href="${mediaBase}">
-<style>${BASE_CSS}</style><style>${css}</style></head>
+<style>${BASE_CSS}</style><style>${css}</style>${themed ? `<style>${THEME_CSS}</style>` : ""}</head>
 <body class="card card${ord + 1}">${html}
 <script>var SIDE=${JSON.stringify(side)};var TYPED=${safeTyped};${BRIDGE}</script></body></html>`;
 }
@@ -90,6 +113,7 @@ export function CardFrame({
   ord,
   side,
   typed,
+  themed,
   onMessage,
 }: {
   html: string;
@@ -97,12 +121,13 @@ export function CardFrame({
   ord: number;
   side: "q" | "a";
   typed: string;
+  themed: boolean;
   onMessage: (m: FrameMessage) => void;
 }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const handler = useRef(onMessage);
   handler.current = onMessage;
-  const doc = useMemo(() => buildDoc(html, css, ord, side, typed), [html, css, ord, side]); // eslint-disable-line
+  const doc = useMemo(() => buildDoc(html, css, ord, side, typed, themed), [html, css, ord, side, themed]); // eslint-disable-line
 
   useEffect(() => {
     const listen = (e: MessageEvent) => {

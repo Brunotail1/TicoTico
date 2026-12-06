@@ -28,6 +28,12 @@ export function Study({
   const [side, setSide] = useState<"q" | "a">("q");
   const [doneCount, setDoneCount] = useState(0);
   const [error, setError] = useState<string | null>(null);
+  const [themed, setThemed] = useState(() => localStorage.getItem("tt-card-look") !== "deck");
+  const toggleLook = () =>
+    setThemed((t) => {
+      localStorage.setItem("tt-card-look", t ? "deck" : "ticotico");
+      return !t;
+    });
   const typed = useRef("");
   const shownAt = useRef(Date.now());
   const busy = useRef(false);
@@ -159,6 +165,18 @@ export function Study({
             <span className="c-rev" title="Revisar">{counts.review_count}</span>
           </div>
         )}
+        <button
+          className="icon-btn"
+          onClick={toggleLook}
+          aria-label={themed ? "Usar o visual do baralho" : "Usar o visual do TicoTico"}
+          title={themed ? "Visual TicoTico (clique para o visual do baralho)" : "Visual do baralho (clique para o visual TicoTico)"}
+          style={themed ? { background: "var(--brand)", color: "#fff" } : undefined}
+        >
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.6-.8 1.6-1.6 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-.9.7-1.6 1.6-1.6H16a5 5 0 0 0 5-5c0-4-4-7.4-9-7.4z" />
+            <circle cx="7.5" cy="11" r="1" /><circle cx="10.5" cy="7.5" r="1" /><circle cx="15" cy="7.5" r="1" />
+          </svg>
+        </button>
         <button className="icon-btn" onClick={replay} aria-label="Repetir áudio (R)" title="Repetir áudio (R)">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
             <path d="M4 9v6h4l5 4V5L8 9z" />
@@ -186,6 +204,7 @@ export function Study({
                 ord={card.ord}
                 side={side}
                 typed={typed.current}
+                themed={themed}
                 onMessage={onFrame}
               />
             </motion.div>
