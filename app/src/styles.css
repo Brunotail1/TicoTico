@@ -200,3 +200,6 @@ a.link { color: var(--brand-dark); font-weight: 800; cursor: pointer; }
 .who-switch { font-size: 13px; font-weight: 800; color: var(--brand); background: var(--brand-soft, #FFEDD5); padding: 4px 10px; border-radius: 99px; }
 .who small { white-space: nowrap; }
 .panel.stats-empty { flex-direction: row; text-align: left; }
+.copy-from { margin-top: 28px; padding-top: 24px; border-top: 2px dashed var(--line); display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.copy-from h2 { margin: 0; font-size: 20px; }
+.copy-btn { display: inline-flex; align-items: center; gap: 10px; }

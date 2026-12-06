@@ -1,7 +1,8 @@
 import { motion } from "motion/react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { DeckNode, HomeStats } from "../api";
+import { DeckNode, HomeStats, Profile } from "../api";
 import { Mascot } from "./Mascot";
+import { Avatar } from "./Profiles";
 
 export const SHARED_DECKS_URL = "https://ankiweb.net/shared/decks?search=english";
 
@@ -16,7 +17,11 @@ export function Home({
   onStudy,
   onImport,
   onSettings,
+  otherProfiles = [],
+  onCopyFrom,
 }: {
+  otherProfiles?: Profile[];
+  onCopyFrom?: (p: Profile) => void;
   decks: DeckNode[];
   stats: HomeStats | null;
   onStudy: (d: DeckNode) => void;
@@ -42,6 +47,20 @@ export function Home({
             </button>
           </div>
           <p className="hint">Dica: você também pode arrastar o arquivo para esta janela.</p>
+          {otherProfiles.length > 0 && onCopyFrom && (
+            <div className="copy-from">
+              <h2>Ou use os baralhos de outro perfil</h2>
+              <p className="hint">As cartas vêm todas como novas: o progresso e as estatísticas da outra pessoa não vêm junto.</p>
+              <div className="row" style={{ flexWrap: "wrap", justifyContent: "center" }}>
+                {otherProfiles.map((p) => (
+                  <button key={p.id} className="btn ghost copy-btn" onClick={() => onCopyFrom(p)}>
+                    <Avatar profile={p} size={28} />
+                    Copiar baralhos de {p.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
     );

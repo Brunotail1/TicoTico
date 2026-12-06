@@ -1325,6 +1325,112 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Copies every deck, note and card from another profile's collection,
+    /// as new cards: nobody else's progress or history comes along.
+    /// Notes this profile already has (same guid) are skipped.
+    pub fn copy_from_collection(&mut self, other_db: impl AsRef<Path>) -> Result<ImportSummary> {
+        let path = other_db.as_ref().to_string_lossy().to_string();
+        self.conn.execute("attach database ? as src", [&path])?;
+        let res = self.copy_from_attached();
+        let _ = self.conn.execute("detach database src", []);
+        res
+    }
+
+    fn copy_from_attached(&mut self) -> Result<ImportSummary> {
+        let mut summary = ImportSummary::default();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("insert or ignore into deck_configs select * from src.deck_configs", [])?;
+        tx.execute("insert or ignore into notetypes select * from src.notetypes", [])?;
+
+        let mut deck_map: HashMap<i64, i64> = HashMap::new();
+        {
+            let mut st = tx.prepare(
+                "select id, name, config_id, description from src.decks d
+                 where exists (select 1 from src.cards c where c.deck_id = d.id)
+                    or exists (select 1 from src.decks o join src.cards c on c.deck_id = o.id where o.name like d.name || '::%')
+                 order by name",
+            )?;
+            let rows: Vec<(i64, String, i64, String)> =
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?;
+            for (id, name, cfg, desc) in rows {
+                let cfg = if tx.query_row("select count(*) from deck_configs where id=?", [cfg], |r| r.get::<_, i64>(0))? > 0 { cfg } else { 1 };
+                let new_id = get_or_create_deck(&tx, &name, cfg)?;
+                if !desc.is_empty() {
+                    tx.execute("update decks set description = ? where id = ? and description = ''", params![desc, new_id])?;
+                }
+                if !name.contains("::") {
+                    summary.decks.push(name.clone());
+                }
+                deck_map.insert(id, new_id);
+            }
+        }
+
+        let mut note_map: HashMap<i64, i64> = HashMap::new();
+        {
+            let mut next_note_id = next_id(&tx, "notes")?;
+            let mut st = tx.prepare("select id, guid, notetype_id, mtime, tags, fields from src.notes order by id")?;
+            let rows: Vec<(i64, String, i64, i64, String, String)> = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            for (id, guid, ntid, mtime, tags, fields) in rows {
+                let have: bool = tx.query_row("select count(*) from notes where guid = ?", [&guid], |r| r.get::<_, i64>(0))? > 0;
+                if have {
+                    summary.notes_skipped += 1;
+                    continue;
+                }
+                let taken: bool = tx.query_row("select count(*) from notes where id = ?", [id], |r| r.get::<_, i64>(0))? > 0;
+                let new_id = if taken {
+                    next_note_id += 1;
+                    next_note_id
+                } else {
+                    id
+                };
+                tx.execute(
+                    "insert into notes (id, guid, notetype_id, mtime, tags, fields) values (?, ?, ?, ?, ?, ?)",
+                    params![new_id, guid, ntid, mtime, tags, fields],
+                )?;
+                note_map.insert(id, new_id);
+                summary.notes_added += 1;
+            }
+        }
+
+        {
+            let base: i64 = tx.query_row("select coalesce(max(due), 0) + 1 from cards where ctype = 0", [], |r| r.get(0))?;
+            let now = now_secs();
+            let mut next_card_id = next_id(&tx, "cards")?;
+            let mut st = tx.prepare("select id, note_id, deck_id, ord, ctype, queue, due from src.cards order by id")?;
+            let rows: Vec<(i64, i64, i64, i64, i64, i64, i64)> = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            let fallback = match deck_map.values().next() {
+                Some(d) => *d,
+                None => get_or_create_deck(&tx, "Importados", 1)?,
+            };
+            for (id, nid, did, ord, ctype, queue, due) in rows {
+                let Some(&new_nid) = note_map.get(&nid) else { continue };
+                let order = if ctype == 0 { due.max(0) } else { 1_000_000 + id % 1_000_000 };
+                let queue = if queue == -1 { -1 } else { 0 };
+                let taken: bool = tx.query_row("select count(*) from cards where id = ?", [id], |r| r.get::<_, i64>(0))? > 0;
+                let new_id = if taken {
+                    next_card_id += 1;
+                    next_card_id
+                } else {
+                    id
+                };
+                tx.execute(
+                    "insert into cards (id, note_id, deck_id, ord, mtime, ctype, queue, due, ivl, factor, reps, lapses, left, flags)
+                     values (?, ?, ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, 0)",
+                    params![new_id, new_nid, *deck_map.get(&did).unwrap_or(&fallback), ord, now, queue, base + order],
+                )?;
+                summary.cards_added += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(summary)
+    }
+}
+
 /// A card as if nobody had studied it yet. New cards keep their order;
 /// studied ones go after them, ordered by their id.
 fn reset_card(c: &Card) -> Card {

@@ -128,6 +128,17 @@ export default function App() {
     [refresh, runImport],
   );
 
+  const copyFrom = async (p: Profile) => {
+    setImportState({ phase: "running", stage: `Copiando os baralhos de ${p.name}`, fraction: 0.3, file: p.name });
+    try {
+      const summary = await api.copyFromProfile(p.id);
+      setImportState({ phase: "done", summary });
+      await refresh();
+    } catch (e) {
+      setImportState({ phase: "error", message: String(e) });
+    }
+  };
+
   const switchProfile = () => {
     player.stop();
     setProfile(null);
@@ -165,7 +176,11 @@ export default function App() {
       />
       <main className="main">
         {view.kind === "home" && (
-          <Home decks={decks} stats={stats} onStudy={study} onImport={pickFile} onSettings={setSettingsFor} />
+          <Home
+            otherProfiles={(profiles ?? []).filter((p) => p.id !== profile.id)}
+            onCopyFrom={copyFrom}
+            decks={decks}
+            stats={stats} onStudy={study} onImport={pickFile} onSettings={setSettingsFor} />
         )}
         {view.kind === "study" && (
           <Study key={view.deck.id} deckId={view.deck.id} deckName={view.deck.name} onExit={goHome} onAnswered={refresh} />

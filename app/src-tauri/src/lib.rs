@@ -195,6 +195,34 @@ async fn import_package(app: AppHandle, path: String, keep_progress: bool) -> Cm
     .map_err(err)?
 }
 
+/// Copies another profile's decks into the current one, as new cards.
+#[tauri::command]
+async fn copy_from_profile(app: AppHandle, from: String) -> CmdResult<ImportSummary> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let (src, backup_dir) = {
+            let profiles = state.profiles.lock().unwrap();
+            profiles.get(&from).map_err(err)?;
+            let cur = state.store.lock().unwrap().as_ref().map(|(id, _)| id.clone());
+            if cur.as_deref() == Some(from.as_str()) {
+                return Err("Escolha outro perfil.".to_string());
+            }
+            (profiles.dir(&from).join("collection.db"), cur.map(|id| profiles.backup_dir(&id)))
+        };
+        if !src.exists() {
+            return Err("Esse perfil ainda não tem baralhos.".to_string());
+        }
+        with_store(&state, |store| {
+            if let Some(dir) = &backup_dir {
+                let _ = store.backup(dir, 10);
+            }
+            store.copy_from_collection(&src)
+        })
+    })
+    .await
+    .map_err(err)?
+}
+
 #[tauri::command]
 fn notetypes(state: State<AppState>) -> CmdResult<Vec<NotetypeInfo>> {
     with_store(&state, |s| s.notetypes())
@@ -312,6 +340,7 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            copy_from_profile,
             deck_tree,
             home_stats,
             stats,

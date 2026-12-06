@@ -33,7 +33,8 @@ export function ImportOverlay({ state, onClose }: { state: ImportState; onClose:
               <h2>Baralho pronto!</h2>
             </div>
             <p className="sub">
-              {state.summary.cards_added} cartas novas, {state.summary.media_added} áudios e imagens
+              {state.summary.cards_added} cartas novas
+              {state.summary.media_added > 0 ? `, ${state.summary.media_added} áudios e imagens` : ""}
               {state.summary.notes_updated > 0 ? `, ${state.summary.notes_updated} notas atualizadas` : ""}
               {state.summary.notes_skipped > 0 ? `. ${state.summary.notes_skipped} notas você já tinha.` : "."}
             </p>

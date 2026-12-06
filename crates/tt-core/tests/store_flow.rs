@@ -143,3 +143,26 @@ fn import_without_progress_starts_clean() {
     let tree = store.deck_tree().unwrap();
     assert_eq!(tree[0].review_count + tree[0].learn_count, 0);
 }
+
+#[test]
+fn copy_decks_from_other_profile() {
+    let Some(colpkg) = fixture("user_legacy.colpkg") else { return };
+    let a = tempfile::tempdir().unwrap();
+    let mut sa = Store::open(a.path()).unwrap();
+    sa.import_package(&colpkg, true, |_, _| {}).unwrap();
+    drop(sa);
+    let b = tempfile::tempdir().unwrap();
+    let mut sb = Store::open(b.path()).unwrap();
+    let s = sb.copy_from_collection(a.path().join("collection.db")).unwrap();
+    assert_eq!(s.cards_added, 3871);
+    assert_eq!(s.decks, vec!["4000 Essential English Words".to_string()]);
+    let st = sb.stats(None).unwrap();
+    assert_eq!(st.reviews_30d, 0);
+    assert_eq!(st.learning + st.young + st.mature, 0);
+    let tree = sb.deck_tree().unwrap();
+    assert_eq!(tree[0].children.len(), 7);
+    assert!(sb.next_card(tree[0].id).unwrap().is_some());
+    // copying again adds nothing
+    let again = sb.copy_from_collection(a.path().join("collection.db")).unwrap();
+    assert_eq!(again.cards_added, 0);
+}

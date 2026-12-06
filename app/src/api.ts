@@ -142,6 +142,7 @@ export const api = {
   deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
   selectProfile: (id: string) => invoke<Profile>("select_profile", { id }),
   setVolume: (volume: number) => invoke<void>("set_volume", { volume }),
+  copyFromProfile: (from: string) => invoke<ImportSummary>("copy_from_profile", { from }),
   inspectPackage: (path: string) => invoke<PackageInfo>("inspect_package", { path }),
   deckTree: () => invoke<DeckNode[]>("deck_tree"),
   homeStats: () => invoke<HomeStats>("home_stats"),
