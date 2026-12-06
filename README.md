@@ -25,11 +25,13 @@ TT_FIXTURES=/caminho/para/pacotes cargo test
 
 ## Como instalar (Windows)
 
-1. Abra a aba **Actions** do repositório, clique na execução mais recente de "Instalador Windows" e baixe o artefato **TicoTico-Windows**.
-2. Dentro do zip há um `.msi` e um `-setup.exe`. Qualquer um instala o app.
-3. Para importar um baralho: baixe o `.apkg` no site de baralhos compartilhados e dê dois cliques nele, arraste para a janela ou use "Importar baralho".
+1. Baixe o `TicoTico_1.0.0_x64-setup.exe` na página **Releases** do repositório (ou receba o arquivo de quem já tem).
+2. Dê dois cliques. Se o Windows mostrar "O Windows protegeu o computador", clique em **Mais informações** e depois em **Executar assim mesmo** (o app não tem assinatura digital paga, por isso o aviso).
+3. Abra o TicoTico, crie o seu perfil e importe um baralho: baixe o `.apkg` no site de baralhos compartilhados e dê dois cliques nele, arraste para a janela ou use "Importar baralho". Se outra pessoa no mesmo PC já tem baralhos, use "Copiar baralhos de …".
 
-Para gerar uma versão pública com link fixo, crie uma tag `v0.1.0`: o GitHub publica o instalador em **Releases**.
+Cada perfil tem os próprios baralhos, progresso e estatísticas. Os dados ficam em `%APPDATA%\app.ticotico.desktop`.
+
+Para publicar uma versão nova, mude a versão em `Cargo.toml`, `app/package.json` e `app/src-tauri/tauri.conf.json` e crie uma tag `vX.Y.Z`: o GitHub gera o instalador e publica em **Releases**.
 
 ## Desenvolvendo
 
