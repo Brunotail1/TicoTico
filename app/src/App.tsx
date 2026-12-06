@@ -7,10 +7,12 @@ import { Sidebar } from "./components/Sidebar";
 import { Home } from "./components/Home";
 import { Study } from "./components/Study";
 import { AddCard } from "./components/AddCard";
+import { StatsPage } from "./components/StatsPage";
+import { BrowsePage } from "./components/BrowsePage";
 import { DeckSettings } from "./components/DeckSettings";
 import { ImportOverlay, ImportState } from "./components/ImportOverlay";
 
-type View = { kind: "home" } | { kind: "study"; deck: DeckNode } | { kind: "add" };
+type View = { kind: "home" } | { kind: "study"; deck: DeckNode } | { kind: "add" } | { kind: "stats" } | { kind: "browse" };
 
 const isPackage = (p: string) => /\.(apkg|colpkg)$/i.test(p);
 
@@ -92,6 +94,8 @@ export default function App() {
         onStudy={study}
         onImport={pickFile}
         onAdd={() => setView({ kind: "add" })}
+        current={view.kind}
+        onNav={(kind) => setView({ kind } as View)}
       />
       <main className="main">
         {view.kind === "home" && (
@@ -101,6 +105,8 @@ export default function App() {
           <Study key={view.deck.id} deckId={view.deck.id} deckName={view.deck.name} onExit={goHome} onAnswered={refresh} />
         )}
         {view.kind === "add" && <AddCard decks={decks} defaultDeckId={null} onChanged={refresh} />}
+        {view.kind === "stats" && <StatsPage decks={decks} />}
+        {view.kind === "browse" && <BrowsePage decks={decks} onChanged={refresh} />}
       </main>
       {settingsFor && (
         <DeckSettings

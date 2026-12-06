@@ -9,6 +9,8 @@ export function Sidebar({
   onStudy,
   onImport,
   onAdd,
+  current,
+  onNav,
 }: {
   decks: DeckNode[];
   stats: HomeStats | null;
@@ -17,6 +19,8 @@ export function Sidebar({
   onStudy: (d: DeckNode) => void;
   onImport: () => void;
   onAdd: () => void;
+  current: string;
+  onNav: (kind: "home" | "stats" | "browse") => void;
 }) {
   const flat = flattenDecks(decks);
   return (
@@ -33,6 +37,19 @@ export function Sidebar({
           estudando
         </span>
       </div>
+      <nav className="nav-links">
+        {(
+          [
+            ["home", "Início"],
+            ["browse", "Buscar cartas"],
+            ["stats", "Estatísticas"],
+          ] as const
+        ).map(([k, label]) => (
+          <button key={k} className={`deck-link ${current === k ? "active" : ""}`} onClick={() => (k === "home" ? onHome() : onNav(k))}>
+            <span className="name">{label}</span>
+          </button>
+        ))}
+      </nav>
       <span className="label">Meus baralhos</span>
       <nav className="deck-list">
         {flat.map((d) => {

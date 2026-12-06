@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { api, DeckNode, NotetypeInfo, flattenDecks } from "../api";
-import { speak } from "../audio";
+import { FieldEditor } from "./FieldEditor";
 
 export function AddCard({ decks, defaultDeckId, onChanged }: { decks: DeckNode[]; defaultDeckId: number | null; onChanged: () => void }) {
   const [types, setTypes] = useState<NotetypeInfo[]>([]);
@@ -77,24 +77,14 @@ export function AddCard({ decks, defaultDeckId, onChanged }: { decks: DeckNode[]
           <input id="newdeck" placeholder="Ex.: Inglês::Verbos" value={newDeck} onChange={(e) => setNewDeck(e.target.value)} />
         </div>
         {nt?.fields.map((f, i) => (
-          <div className="field" key={f}>
-            <label htmlFor={`f${i}`}>{f}</label>
-            <div className="row">
-              <textarea
-                id={`f${i}`}
-                style={{ flexGrow: 1 }}
-                value={values[i] ?? ""}
-                onChange={(e) => setValues((v) => v.map((x, j) => (j === i ? e.target.value : x)))}
-              />
-              {i === 0 && (
-                <button className="icon-btn" aria-label="Ouvir em inglês" title="Ouvir em inglês" onClick={() => speak(values[0] ?? "", "en_US", 1)}>
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true">
-                    <path d="M4 9v6h4l5 4V5L8 9z" /><path d="M16 9a4 4 0 0 1 0 6" />
-                  </svg>
-                </button>
-              )}
-            </div>
-          </div>
+          <FieldEditor
+            key={f}
+            id={`f${i}`}
+            label={f}
+            value={values[i] ?? ""}
+            speakable={i === 0}
+            onChange={(v) => setValues((vals) => vals.map((x, j) => (j === i ? v : x)))}
+          />
         ))}
         {nt?.kind === "cloze" && <span className="hint">Marque a parte escondida assim: I {"{{c1::went}}"} home.</span>}
         {nt?.fields.some((f) => /áudio|audio|som|sound/i.test(f)) && (

@@ -73,6 +73,43 @@ export interface DeckConfig {
   autoplay: boolean;
 }
 
+export interface Stats {
+  streak: number;
+  studied_today: number;
+  minutes_today: number;
+  heatmap: [number, number][];
+  forecast: number[];
+  retention: number | null;
+  reviews_30d: number;
+  new_cards: number;
+  learning: number;
+  young: number;
+  mature: number;
+  suspended: number;
+  today: number;
+}
+
+export interface BrowseRow {
+  card_id: number;
+  note_id: number;
+  text: string;
+  deck: string;
+  notetype: string;
+  queue: number;
+  ivl: number;
+  due_label: string;
+}
+
+export interface NoteEdit {
+  note_id: number;
+  notetype: string;
+  field_names: string[];
+  fields: string[];
+  tags: string;
+  deck_id: number;
+  suspended: boolean;
+}
+
 export const api = {
   deckTree: () => invoke<DeckNode[]>("deck_tree"),
   homeStats: () => invoke<HomeStats>("home_stats"),
@@ -90,6 +127,14 @@ export const api = {
   deleteDeck: (deckId: number) => invoke<void>("delete_deck", { deckId }),
   deckConfig: (deckId: number) => invoke<DeckConfig>("deck_config", { deckId }),
   setDeckConfig: (deckId: number, config: DeckConfig) => invoke<void>("set_deck_config", { deckId, config }),
+  stats: (deckId: number | null) => invoke<Stats>("stats", { deckId }),
+  browse: (query: string, deckId: number | null) => invoke<BrowseRow[]>("browse", { query, deckId }),
+  noteForEdit: (cardId: number) => invoke<NoteEdit>("note_for_edit", { cardId }),
+  updateNote: (noteId: number, fields: string[], tags: string, deckId: number) =>
+    invoke<void>("update_note", { noteId, fields, tags, deckId }),
+  deleteNote: (noteId: number) => invoke<void>("delete_note", { noteId }),
+  setSuspended: (cardId: number, suspended: boolean) => invoke<void>("set_suspended", { cardId, suspended }),
+  addMediaFile: (path: string) => invoke<string>("add_media_file", { path }),
   takeStartupFile: () => invoke<string | null>("take_startup_file"),
 };
 

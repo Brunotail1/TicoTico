@@ -129,6 +129,50 @@ pub struct HomeStats {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct Stats {
+    pub streak: u32,
+    pub studied_today: u32,
+    pub minutes_today: u32,
+    /// (day number, answers) for the last 182 days, oldest first.
+    pub heatmap: Vec<(i64, u32)>,
+    /// Cards due on each of the next 30 days (index 0 = today, includes overdue).
+    pub forecast: Vec<u32>,
+    /// Share of review answers in the last 30 days that weren't "Again" (0..1), if any.
+    pub retention: Option<f32>,
+    pub reviews_30d: u32,
+    pub new_cards: u32,
+    pub learning: u32,
+    pub young: u32,
+    pub mature: u32,
+    pub suspended: u32,
+    pub today: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BrowseRow {
+    pub card_id: i64,
+    pub note_id: i64,
+    pub text: String,
+    pub deck: String,
+    pub notetype: String,
+    pub queue: i8,
+    pub ivl: i64,
+    /// "nova", "hoje", "em 3 dias", "suspensa"…
+    pub due_label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteEdit {
+    pub note_id: i64,
+    pub notetype: String,
+    pub field_names: Vec<String>,
+    pub fields: Vec<String>,
+    pub tags: String,
+    pub deck_id: i64,
+    pub suspended: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct NotetypeInfo {
     pub id: i64,
     pub name: String,
@@ -763,6 +807,235 @@ impl Store {
         Ok(HomeStats { streak, reviewed_today, total_cards })
     }
 
+    pub fn stats(&self, deck_id: Option<i64>) -> Result<Stats> {
+        let today = today();
+        let now = now_secs();
+        let filter = match deck_id {
+            Some(d) => format!("deck_id in ({})", Self::id_list(&self.subtree_ids(d)?)),
+            None => "1".to_string(),
+        };
+        let card_filter = format!("card_id in (select id from cards where {filter})");
+        let since = (now - 190 * 86_400) * 1000;
+        let mut per_day: HashMap<i64, u32> = HashMap::new();
+        let mut time_today = 0i64;
+        let mut studied_today = 0u32;
+        for row in self
+            .conn
+            .prepare(&format!("select id, time from revlog where id > ? and {card_filter}"))?
+            .query_map([since], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        {
+            let (id, t) = row?;
+            let d = day_number(id / 1000);
+            *per_day.entry(d).or_default() += 1;
+            if d == today {
+                time_today += t;
+                studied_today += 1;
+            }
+        }
+        let heatmap = (today - 181..=today).map(|d| (d, per_day.get(&d).copied().unwrap_or(0))).collect();
+        let mut streak = 0u32;
+        let mut d = if per_day.contains_key(&today) { today } else { today - 1 };
+        while per_day.contains_key(&d) {
+            streak += 1;
+            d -= 1;
+        }
+
+        let mut forecast = vec![0u32; 30];
+        for row in self
+            .conn
+            .prepare(&format!(
+                "select queue, due from cards where {filter} and queue in (1, 2, 3)"
+            ))?
+            .query_map([], |r| Ok((r.get::<_, i8>(0)?, r.get::<_, i64>(1)?)))?
+        {
+            let (q, due) = row?;
+            let day = if q == 1 { day_number(due) } else { due };
+            let idx = (day - today).max(0);
+            if idx < 30 {
+                forecast[idx as usize] += 1;
+            }
+        }
+
+        let (reviews_30d, passed): (u32, u32) = self.conn.query_row(
+            &format!("select count(*), coalesce(sum(ease > 1), 0) from revlog where rtype = 1 and id > ? and {card_filter}"),
+            [(now - 30 * 86_400) * 1000],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let count = |extra: &str| -> Result<u32> {
+            Ok(self.conn.query_row(&format!("select count(*) from cards where {filter} and {extra}"), [], |r| r.get(0))?)
+        };
+        Ok(Stats {
+            streak,
+            studied_today,
+            minutes_today: (time_today / 60_000) as u32,
+            heatmap,
+            forecast,
+            retention: (reviews_30d > 0).then(|| passed as f32 / reviews_30d as f32),
+            reviews_30d,
+            new_cards: count("queue = 0")?,
+            learning: count("queue in (1, 3)")?,
+            young: count("queue = 2 and ivl < 21")?,
+            mature: count("queue = 2 and ivl >= 21")?,
+            suspended: count("queue < 0")?,
+            today,
+        })
+    }
+
+    // ------------------------------------------------------------ browsing & editing
+
+    pub fn browse(&self, query: &str, deck_id: Option<i64>, limit: u32) -> Result<Vec<BrowseRow>> {
+        let today = today();
+        let mut sql = String::from(
+            "select c.id, n.id, n.fields, d.name, t.name, t.sort_field, c.queue, c.ivl, c.due, c.ctype
+             from cards c join notes n on n.id = c.note_id join decks d on d.id = c.deck_id
+             join notetypes t on t.id = n.notetype_id where 1",
+        );
+        if let Some(d) = deck_id {
+            sql.push_str(&format!(" and c.deck_id in ({})", Self::id_list(&self.subtree_ids(d)?)));
+        }
+        let mut args: Vec<String> = vec![];
+        for word in query.split_whitespace().take(6) {
+            sql.push_str(" and (n.fields like ? escape '\\' or n.tags like ? escape '\\')");
+            let w = format!("%{}%", word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            args.push(w.clone());
+            args.push(w);
+        }
+        sql.push_str(&format!(" order by n.id desc, c.ord limit {limit}"));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, usize>(5)?,
+                r.get::<_, i8>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, i8>(9)?,
+            ))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (card_id, note_id, fields, deck, notetype, sort, queue, ivl, due, ctype) = row?;
+            let parts: Vec<&str> = fields.split(FIELD_SEP).collect();
+            let raw = parts.get(sort).or(parts.first()).copied().unwrap_or("");
+            let mut text = crate::template::strip_html(raw);
+            text = SOUND_TAG.replace_all(&text, "").trim().to_string();
+            if text.chars().count() > 80 {
+                text = text.chars().take(80).collect::<String>() + "…";
+            }
+            let due_label = match queue {
+                q if q < 0 => "suspensa".to_string(),
+                0 => "nova".to_string(),
+                1 => "aprendendo".to_string(),
+                _ => {
+                    let days = due - today;
+                    match days {
+                        d if d <= 0 => "hoje".into(),
+                        1 => "amanhã".into(),
+                        d => format!("em {d} dias"),
+                    }
+                }
+            };
+            let _ = ctype;
+            out.push(BrowseRow { card_id, note_id, text, deck, notetype, queue, ivl, due_label });
+        }
+        Ok(out)
+    }
+
+    pub fn note_for_edit(&self, card_id: i64) -> Result<NoteEdit> {
+        let (note_id, deck_id, queue): (i64, i64, i8) =
+            self.conn.query_row("select note_id, deck_id, queue from cards where id = ?", [card_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        let (ntid, fields, tags): (i64, String, String) = self.conn.query_row(
+            "select notetype_id, fields, tags from notes where id = ?",
+            [note_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let nt = self.notetype(ntid)?;
+        let mut values: Vec<String> = fields.split(FIELD_SEP).map(|s| s.to_string()).collect();
+        values.resize(nt.fields.len(), String::new());
+        Ok(NoteEdit { note_id, notetype: nt.name, field_names: nt.fields, fields: values, tags, deck_id, suspended: queue < 0 })
+    }
+
+    pub fn update_note(&self, note_id: i64, fields: &[String], tags: &str) -> Result<()> {
+        let ntid: i64 = self.conn.query_row("select notetype_id from notes where id = ?", [note_id], |r| r.get(0))?;
+        let nt = self.notetype(ntid)?;
+        let mut values = fields.to_vec();
+        values.resize(nt.fields.len(), String::new());
+        self.conn.execute(
+            "update notes set fields = ?, tags = ?, mtime = ? where id = ?",
+            params![values.join(&FIELD_SEP.to_string()), tags.trim(), now_secs(), note_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_note(&self, note_id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("delete from revlog where card_id in (select id from cards where note_id = ?)", [note_id])?;
+        tx.execute("delete from cards where note_id = ?", [note_id])?;
+        tx.execute("delete from notes where id = ?", [note_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn move_note_cards(&self, note_id: i64, deck_id: i64) -> Result<()> {
+        self.conn.execute("update cards set deck_id = ? where note_id = ?", params![deck_id, note_id])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ media & backups
+
+    /// Copies a file into the media folder and returns the name to use in fields.
+    pub fn add_media_file(&self, src: &Path) -> Result<String> {
+        let bytes = std::fs::read(src)?;
+        let name = src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(safe_media_name)
+            .ok_or_else(|| Error::Other("nome de arquivo inválido".into()))?;
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, e)) => (s.to_string(), format!(".{e}")),
+            None => (name.clone(), String::new()),
+        };
+        let mut candidate = name.clone();
+        let mut i = 1;
+        loop {
+            let dest = self.media_dir.join(&candidate);
+            match std::fs::read(&dest) {
+                Ok(existing) if existing == bytes => return Ok(candidate),
+                Ok(_) => {
+                    candidate = format!("{stem}-{i}{ext}");
+                    i += 1;
+                }
+                Err(_) => {
+                    std::fs::write(&dest, &bytes)?;
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+
+    /// Writes a copy of the database into `dir`, keeping the newest `keep` copies.
+    pub fn backup(&self, dir: &Path, keep: usize) -> Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let name = format!("colecao-{}.db", Local::now().format("%Y-%m-%d-%H%M%S"));
+        let dest = dir.join(name);
+        self.conn.backup(rusqlite::MAIN_DB, &dest, None)?;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("colecao-") && n.ends_with(".db")).unwrap_or(false))
+            .collect();
+        files.sort();
+        while files.len() > keep {
+            let _ = std::fs::remove_file(files.remove(0));
+        }
+        Ok(dest)
+    }
+
     // ------------------------------------------------------------ studying
 
     /// Picks the next card to study in this deck (and its sub-decks).
@@ -1018,6 +1291,9 @@ fn new_guid() -> String {
     let mut rng = rand::rng();
     (0..10).map(|_| CHARS[rng.random_range(0..CHARS.len())] as char).collect()
 }
+
+static SOUND_TAG: once_cell::sync::Lazy<regex::Regex> =
+    once_cell::sync::Lazy::new(|| regex::Regex::new(r"\[sound:[^\]]*\]").unwrap());
 
 pub fn safe_media_name(name: &str) -> Option<String> {
     let n = name.trim();

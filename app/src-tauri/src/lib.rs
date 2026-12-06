@@ -5,10 +5,13 @@ use serde::Serialize;
 use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tt_core::model::DeckConfig;
-use tt_core::store::{CardView, DeckNode, HomeStats, ImportSummary, NotetypeInfo, StudyCounts, Store};
+use tt_core::store::{
+    BrowseRow, CardView, DeckNode, HomeStats, ImportSummary, NoteEdit, NotetypeInfo, Stats, StudyCounts, Store,
+};
 
 struct AppState {
     store: Mutex<Store>,
+    backup_dir: PathBuf,
     media_dir: PathBuf,
     startup_file: Mutex<Option<String>>,
 }
@@ -33,6 +36,43 @@ fn deck_tree(state: State<AppState>) -> CmdResult<Vec<DeckNode>> {
 #[tauri::command]
 fn home_stats(state: State<AppState>) -> CmdResult<HomeStats> {
     state.store.lock().unwrap().home_stats().map_err(err)
+}
+
+#[tauri::command]
+fn stats(state: State<AppState>, deck_id: Option<i64>) -> CmdResult<Stats> {
+    state.store.lock().unwrap().stats(deck_id).map_err(err)
+}
+
+#[tauri::command]
+fn browse(state: State<AppState>, query: String, deck_id: Option<i64>) -> CmdResult<Vec<BrowseRow>> {
+    state.store.lock().unwrap().browse(&query, deck_id, 500).map_err(err)
+}
+
+#[tauri::command]
+fn note_for_edit(state: State<AppState>, card_id: i64) -> CmdResult<NoteEdit> {
+    state.store.lock().unwrap().note_for_edit(card_id).map_err(err)
+}
+
+#[tauri::command]
+fn update_note(state: State<AppState>, note_id: i64, fields: Vec<String>, tags: String, deck_id: i64) -> CmdResult<()> {
+    let store = state.store.lock().unwrap();
+    store.update_note(note_id, &fields, &tags).map_err(err)?;
+    store.move_note_cards(note_id, deck_id).map_err(err)
+}
+
+#[tauri::command]
+fn delete_note(state: State<AppState>, note_id: i64) -> CmdResult<()> {
+    state.store.lock().unwrap().delete_note(note_id).map_err(err)
+}
+
+#[tauri::command]
+fn set_suspended(state: State<AppState>, card_id: i64, suspended: bool) -> CmdResult<()> {
+    state.store.lock().unwrap().set_suspended(card_id, suspended).map_err(err)
+}
+
+#[tauri::command]
+fn add_media_file(state: State<AppState>, path: String) -> CmdResult<String> {
+    state.store.lock().unwrap().add_media_file(std::path::Path::new(&path)).map_err(err)
 }
 
 #[tauri::command]
@@ -61,6 +101,7 @@ async fn import_package(app: AppHandle, path: String) -> CmdResult<ImportSummary
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
         let mut store = state.store.lock().unwrap();
+        let _ = store.backup(&state.backup_dir, 10);
         store.import_package(&path, |stage, fraction| {
             let _ = handle.emit("import-progress", ImportProgress { stage: stage.to_string(), fraction });
         })
@@ -158,12 +199,16 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let dir = app.path().app_data_dir()?.join("colecao");
-            let store = Store::open(&dir).map_err(|e| e.to_string())?;
+            let data = app.path().app_data_dir()?;
+            let store = Store::open(data.join("colecao")).map_err(|e| e.to_string())?;
+            let backup_dir = data.join("backups");
+            // one safety copy per app start (keeps the newest 10)
+            let _ = store.backup(&backup_dir, 10);
             let media_dir = store.media_dir().to_path_buf();
             let args: Vec<String> = std::env::args().collect();
             app.manage(AppState {
                 store: Mutex::new(store),
+                backup_dir,
                 media_dir,
                 startup_file: Mutex::new(package_arg(&args)),
             });
@@ -188,6 +233,13 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             deck_tree,
             home_stats,
+            stats,
+            browse,
+            note_for_edit,
+            update_note,
+            delete_note,
+            set_suspended,
+            add_media_file,
             study_counts,
             next_card,
             answer_card,

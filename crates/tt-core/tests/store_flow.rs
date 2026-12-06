@@ -74,3 +74,51 @@ fn create_notes() {
     assert_eq!(c.intervals.len(), 4);
     println!("{:?}", c.intervals);
 }
+
+#[test]
+fn stats_browse_edit_media_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("col")).unwrap();
+    let deck = store.get_or_create_deck("Inglês", 1).unwrap();
+    let basic = store.notetypes().unwrap().into_iter().find(|n| n.name == "Básico").unwrap();
+    store.add_note(basic.id, deck, &["apple 100%".into(), "maçã".into()], "frutas").unwrap();
+    store.add_note(basic.id, deck, &["house".into(), "casa".into()], "").unwrap();
+
+    let rows = store.browse("100%", None, 50).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "apple 100%");
+    assert_eq!(rows[0].due_label, "nova");
+    assert_eq!(store.browse("frutas", Some(deck), 50).unwrap().len(), 1);
+    assert_eq!(store.browse("", None, 50).unwrap().len(), 2);
+
+    let card = store.next_card(deck).unwrap().unwrap();
+    store.answer_card(card.card_id, 3, 3000).unwrap();
+    let st = store.stats(None).unwrap();
+    assert_eq!(st.studied_today, 1);
+    assert_eq!(st.streak, 1);
+    assert_eq!(st.heatmap.len(), 182);
+    assert_eq!(st.heatmap.last().unwrap().1, 1);
+
+    let e = store.note_for_edit(rows[0].card_id).unwrap();
+    assert_eq!(e.fields, vec!["apple 100%", "maçã"]);
+    store.update_note(e.note_id, &["apple".into(), "maçã (fruta)".into()], "x").unwrap();
+    assert_eq!(store.note_for_edit(rows[0].card_id).unwrap().fields[1], "maçã (fruta)");
+    store.set_suspended(rows[0].card_id, true).unwrap();
+    assert!(store.note_for_edit(rows[0].card_id).unwrap().suspended);
+    store.delete_note(e.note_id).unwrap();
+    assert_eq!(store.browse("", None, 50).unwrap().len(), 1);
+
+    let src = dir.path().join("som.mp3");
+    std::fs::write(&src, b"ID3abc").unwrap();
+    assert_eq!(store.add_media_file(&src).unwrap(), "som.mp3");
+    assert_eq!(store.add_media_file(&src).unwrap(), "som.mp3");
+    std::fs::write(&src, b"ID3xyz").unwrap();
+    assert_eq!(store.add_media_file(&src).unwrap(), "som-1.mp3");
+
+    let bdir = dir.path().join("backups");
+    for _ in 0..3 {
+        store.backup(&bdir, 2).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    assert_eq!(std::fs::read_dir(&bdir).unwrap().count(), 2);
+}
