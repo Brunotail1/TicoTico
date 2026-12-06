@@ -4,6 +4,7 @@ import { api, AvTag, CardView, StudyCounts } from "../api";
 import { player } from "../audio";
 import { CardFrame, FrameMessage } from "./CardFrame";
 import { Mascot } from "./Mascot";
+import { Volume } from "./Volume";
 
 const RATINGS = [
   { label: "Errei", cls: "red" },
@@ -165,6 +166,7 @@ export function Study({
             <span className="c-rev" title="Revisar">{counts.review_count}</span>
           </div>
         )}
+        <Volume />
         <button
           className="icon-btn"
           onClick={toggleLook}

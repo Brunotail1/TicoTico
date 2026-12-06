@@ -5,15 +5,92 @@ use serde::Serialize;
 use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tt_core::model::DeckConfig;
+use tt_core::profiles::{Profile, Profiles};
 use tt_core::store::{
-    BrowseRow, CardView, DeckNode, HomeStats, ImportSummary, NoteEdit, NotetypeInfo, Stats, StudyCounts, Store,
+    BrowseRow, CardView, DeckNode, HomeStats, ImportSummary, NoteEdit, NotetypeInfo, PackageInfo, Stats, StudyCounts,
+    Store,
 };
 
 struct AppState {
-    store: Mutex<Store>,
-    backup_dir: PathBuf,
+    profiles: Mutex<Profiles>,
+    /// Collection of the profile in use, once one is chosen.
+    store: Mutex<Option<(String, Store)>>,
     media_dir: PathBuf,
     startup_file: Mutex<Option<String>>,
+}
+
+fn with_store<T>(state: &AppState, f: impl FnOnce(&mut Store) -> tt_core::Result<T>) -> CmdResult<T> {
+    let mut guard = state.store.lock().unwrap();
+    match guard.as_mut() {
+        Some((_, store)) => f(store).map_err(err),
+        None => Err("Escolha um perfil primeiro.".into()),
+    }
+}
+
+#[derive(Serialize)]
+struct ProfilesView {
+    profiles: Vec<Profile>,
+    last_used: Option<String>,
+    current: Option<String>,
+}
+
+#[tauri::command]
+fn profiles(state: State<AppState>) -> ProfilesView {
+    let p = state.profiles.lock().unwrap();
+    ProfilesView {
+        profiles: p.list().to_vec(),
+        last_used: p.last_used().map(|s| s.to_string()),
+        current: state.store.lock().unwrap().as_ref().map(|(id, _)| id.clone()),
+    }
+}
+
+#[tauri::command]
+fn create_profile(state: State<AppState>, name: String, color: String) -> CmdResult<Profile> {
+    state.profiles.lock().unwrap().create(&name, &color).map_err(err)
+}
+
+#[tauri::command]
+fn update_profile(state: State<AppState>, id: String, name: String, color: String) -> CmdResult<Profile> {
+    state.profiles.lock().unwrap().update(&id, &name, &color).map_err(err)
+}
+
+#[tauri::command]
+fn delete_profile(state: State<AppState>, id: String) -> CmdResult<()> {
+    // same lock order as select_profile: profiles, then store
+    let mut profiles = state.profiles.lock().unwrap();
+    let mut store = state.store.lock().unwrap();
+    if store.as_ref().map(|(cur, _)| cur == &id).unwrap_or(false) {
+        *store = None;
+    }
+    profiles.delete(&id).map_err(err)
+}
+
+#[tauri::command]
+fn select_profile(state: State<AppState>, id: String) -> CmdResult<Profile> {
+    let mut profiles = state.profiles.lock().unwrap();
+    let mut slot = state.store.lock().unwrap();
+    *slot = None; // close the previous collection first
+    let store = profiles.open(&id).map_err(err)?;
+    let _ = store.backup(&profiles.backup_dir(&id), 10);
+    *slot = Some((id.clone(), store));
+    profiles.get(&id).cloned().map_err(err)
+}
+
+#[tauri::command]
+fn set_volume(state: State<AppState>, volume: f32) -> CmdResult<()> {
+    let cur = state.store.lock().unwrap().as_ref().map(|(id, _)| id.clone());
+    match cur {
+        Some(id) => state.profiles.lock().unwrap().set_volume(&id, volume).map_err(err),
+        None => Ok(()),
+    }
+}
+
+#[tauri::command]
+async fn inspect_package(path: String) -> CmdResult<PackageInfo> {
+    tauri::async_runtime::spawn_blocking(move || tt_core::store::inspect_package(&path))
+        .await
+        .map_err(err)?
+        .map_err(err)
 }
 
 type CmdResult<T> = Result<T, String>;
@@ -30,120 +107,127 @@ struct ImportProgress {
 
 #[tauri::command]
 fn deck_tree(state: State<AppState>) -> CmdResult<Vec<DeckNode>> {
-    state.store.lock().unwrap().deck_tree().map_err(err)
+    with_store(&state, |s| s.deck_tree())
 }
 
 #[tauri::command]
 fn home_stats(state: State<AppState>) -> CmdResult<HomeStats> {
-    state.store.lock().unwrap().home_stats().map_err(err)
+    with_store(&state, |s| s.home_stats())
 }
 
 #[tauri::command]
 fn stats(state: State<AppState>, deck_id: Option<i64>) -> CmdResult<Stats> {
-    state.store.lock().unwrap().stats(deck_id).map_err(err)
+    with_store(&state, |s| s.stats(deck_id))
 }
 
 #[tauri::command]
 fn browse(state: State<AppState>, query: String, deck_id: Option<i64>) -> CmdResult<Vec<BrowseRow>> {
-    state.store.lock().unwrap().browse(&query, deck_id, 500).map_err(err)
+    with_store(&state, |s| s.browse(&query, deck_id, 500))
 }
 
 #[tauri::command]
 fn note_for_edit(state: State<AppState>, card_id: i64) -> CmdResult<NoteEdit> {
-    state.store.lock().unwrap().note_for_edit(card_id).map_err(err)
+    with_store(&state, |s| s.note_for_edit(card_id))
 }
 
 #[tauri::command]
 fn update_note(state: State<AppState>, note_id: i64, fields: Vec<String>, tags: String, deck_id: i64) -> CmdResult<()> {
-    let store = state.store.lock().unwrap();
-    store.update_note(note_id, &fields, &tags).map_err(err)?;
-    store.move_note_cards(note_id, deck_id).map_err(err)
+    with_store(&state, |s| {
+        s.update_note(note_id, &fields, &tags)?;
+        s.move_note_cards(note_id, deck_id)
+    })
 }
 
 #[tauri::command]
 fn delete_note(state: State<AppState>, note_id: i64) -> CmdResult<()> {
-    state.store.lock().unwrap().delete_note(note_id).map_err(err)
+    with_store(&state, |s| s.delete_note(note_id))
 }
 
 #[tauri::command]
 fn set_suspended(state: State<AppState>, card_id: i64, suspended: bool) -> CmdResult<()> {
-    state.store.lock().unwrap().set_suspended(card_id, suspended).map_err(err)
+    with_store(&state, |s| s.set_suspended(card_id, suspended))
 }
 
 #[tauri::command]
 fn add_media_file(state: State<AppState>, path: String) -> CmdResult<String> {
-    state.store.lock().unwrap().add_media_file(std::path::Path::new(&path)).map_err(err)
+    with_store(&state, |s| s.add_media_file(std::path::Path::new(&path)))
 }
 
 #[tauri::command]
 fn study_counts(state: State<AppState>, deck_id: i64) -> CmdResult<StudyCounts> {
-    state.store.lock().unwrap().study_counts(deck_id).map_err(err)
+    with_store(&state, |s| s.study_counts(deck_id))
 }
 
 #[tauri::command]
 fn next_card(state: State<AppState>, deck_id: i64) -> CmdResult<Option<CardView>> {
-    state.store.lock().unwrap().next_card(deck_id).map_err(err)
+    with_store(&state, |s| s.next_card(deck_id))
 }
 
 #[tauri::command]
 fn answer_card(state: State<AppState>, card_id: i64, rating: u8, time_ms: i64) -> CmdResult<()> {
-    state.store.lock().unwrap().answer_card(card_id, rating, time_ms).map_err(err)
+    with_store(&state, |s| s.answer_card(card_id, rating, time_ms))
 }
 
 #[tauri::command]
 fn suspend_card(state: State<AppState>, card_id: i64) -> CmdResult<()> {
-    state.store.lock().unwrap().set_suspended(card_id, true).map_err(err)
+    with_store(&state, |s| s.set_suspended(card_id, true))
 }
 
 #[tauri::command]
-async fn import_package(app: AppHandle, path: String) -> CmdResult<ImportSummary> {
+async fn import_package(app: AppHandle, path: String, keep_progress: bool) -> CmdResult<ImportSummary> {
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let state = handle.state::<AppState>();
-        let mut store = state.store.lock().unwrap();
-        let _ = store.backup(&state.backup_dir, 10);
-        store.import_package(&path, |stage, fraction| {
-            let _ = handle.emit("import-progress", ImportProgress { stage: stage.to_string(), fraction });
+        let backup_dir = {
+            let cur = state.store.lock().unwrap().as_ref().map(|(id, _)| id.clone());
+            cur.map(|id| state.profiles.lock().unwrap().backup_dir(&id))
+        };
+        with_store(&state, |store| {
+            if let Some(dir) = &backup_dir {
+                let _ = store.backup(dir, 10);
+            }
+            store.import_package(&path, keep_progress, |stage, fraction| {
+                let _ = handle.emit("import-progress", ImportProgress { stage: stage.to_string(), fraction });
+            })
         })
     })
     .await
     .map_err(err)?
-    .map_err(err)
 }
 
 #[tauri::command]
 fn notetypes(state: State<AppState>) -> CmdResult<Vec<NotetypeInfo>> {
-    state.store.lock().unwrap().notetypes().map_err(err)
+    with_store(&state, |s| s.notetypes())
 }
 
 #[tauri::command]
 fn add_note(state: State<AppState>, notetype_id: i64, deck_id: i64, fields: Vec<String>, tags: String) -> CmdResult<i64> {
-    state.store.lock().unwrap().add_note(notetype_id, deck_id, &fields, &tags).map_err(err)
+    with_store(&state, |s| s.add_note(notetype_id, deck_id, &fields, &tags))
 }
 
 #[tauri::command]
 fn create_deck(state: State<AppState>, name: String) -> CmdResult<i64> {
-    state.store.lock().unwrap().get_or_create_deck(&name, 1).map_err(err)
+    with_store(&state, |s| s.get_or_create_deck(&name, 1))
 }
 
 #[tauri::command]
 fn rename_deck(state: State<AppState>, deck_id: i64, name: String) -> CmdResult<()> {
-    state.store.lock().unwrap().rename_deck(deck_id, &name).map_err(err)
+    with_store(&state, |s| s.rename_deck(deck_id, &name))
 }
 
 #[tauri::command]
 fn delete_deck(state: State<AppState>, deck_id: i64) -> CmdResult<()> {
-    state.store.lock().unwrap().delete_deck(deck_id).map_err(err)
+    with_store(&state, |s| s.delete_deck(deck_id))
 }
 
 #[tauri::command]
 fn deck_config(state: State<AppState>, deck_id: i64) -> CmdResult<DeckConfig> {
-    state.store.lock().unwrap().deck_config_for(deck_id).map_err(err)
+    with_store(&state, |s| s.deck_config_for(deck_id))
 }
 
 #[tauri::command]
 fn set_deck_config(state: State<AppState>, deck_id: i64, config: DeckConfig) -> CmdResult<()> {
-    state.store.lock().unwrap().update_deck_config(deck_id, config).map_err(err)
+    with_store(&state, |s| s.update_deck_config(deck_id, config))
 }
 
 /// A .apkg/.colpkg the app was opened with (double-click), if any.
@@ -200,15 +284,12 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let data = app.path().app_data_dir()?;
-            let store = Store::open(data.join("colecao")).map_err(|e| e.to_string())?;
-            let backup_dir = data.join("backups");
-            // one safety copy per app start (keeps the newest 10)
-            let _ = store.backup(&backup_dir, 10);
-            let media_dir = store.media_dir().to_path_buf();
+            let profiles = Profiles::load(&data).map_err(|e| e.to_string())?;
+            let media_dir = profiles.media_dir();
             let args: Vec<String> = std::env::args().collect();
             app.manage(AppState {
-                store: Mutex::new(store),
-                backup_dir,
+                profiles: Mutex::new(profiles),
+                store: Mutex::new(None),
                 media_dir,
                 startup_file: Mutex::new(package_arg(&args)),
             });
@@ -253,6 +334,13 @@ pub fn run() {
             deck_config,
             set_deck_config,
             take_startup_file,
+            profiles,
+            create_profile,
+            update_profile,
+            delete_profile,
+            select_profile,
+            set_volume,
+            inspect_package,
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o TicoTico");

@@ -85,6 +85,35 @@ pub struct ImportSummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PackageInfo {
+    pub notes: usize,
+    pub cards: usize,
+    /// Cards that were already studied by whoever made the file.
+    pub studied_cards: usize,
+    pub reviews: usize,
+    pub media: usize,
+    pub decks: Vec<String>,
+}
+
+/// Looks inside a package without importing it.
+pub fn inspect_package(path: impl AsRef<Path>) -> Result<PackageInfo> {
+    let mut pkg = Package::open(path)?;
+    let tmp = pkg.extract_collection()?;
+    let col = read_collection(tmp.path())?;
+    let used: HashSet<i64> = col.cards.iter().map(|c| if c.odid != 0 { c.odid } else { c.deck_id }).collect();
+    let mut decks: Vec<String> = col.decks.iter().filter(|d| used.contains(&d.id)).map(|d| d.name.clone()).collect();
+    decks.sort();
+    Ok(PackageInfo {
+        notes: col.notes.len(),
+        cards: col.cards.len(),
+        studied_cards: col.cards.iter().filter(|c| c.ctype != 0).count(),
+        reviews: col.revlog.len(),
+        media: pkg.media.len(),
+        decks,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DeckNode {
     pub id: i64,
     pub name: String,
@@ -221,12 +250,19 @@ impl Store {
     /// Opens (creating if needed) a collection inside `dir`.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref();
-        std::fs::create_dir_all(dir.join("media"))?;
+        Self::open_with_media(dir, dir.join("media"))
+    }
+
+    /// Opens a collection whose media lives in a (possibly shared) folder.
+    pub fn open_with_media(dir: impl AsRef<Path>, media_dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = dir.as_ref();
+        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(media_dir.as_ref())?;
         let conn = Connection::open(dir.join("collection.db"))?;
         conn.pragma_update(None, "journal_mode", "wal")?;
         conn.pragma_update(None, "foreign_keys", "off")?;
         conn.execute_batch(SCHEMA)?;
-        let store = Store { conn, media_dir: dir.join("media") };
+        let store = Store { conn, media_dir: media_dir.as_ref().to_path_buf() };
         store.ensure_defaults()?;
         Ok(store)
     }
@@ -421,9 +457,12 @@ impl Store {
 
     // ------------------------------------------------------------ import
 
+    /// Imports a package. With `keep_progress` false every card starts as new
+    /// and the file's review history is left out.
     pub fn import_package(
         &mut self,
         path: impl AsRef<Path>,
+        keep_progress: bool,
         mut progress: impl FnMut(&str, f32),
     ) -> Result<ImportSummary> {
         progress("Abrindo arquivo", 0.0);
@@ -580,6 +619,7 @@ impl Store {
                 card_map.insert(c.id, id);
                 continue;
             }
+            let c = &if keep_progress { c.clone() } else { reset_card(c) };
             let src_deck = if c.odid != 0 { c.odid } else { c.deck_id };
             let deck_id = *deck_map.get(&src_deck).unwrap_or(&fallback_deck);
             let raw_due = if c.odid != 0 && c.odue != 0 { c.odue } else { c.due };
@@ -652,7 +692,7 @@ impl Store {
             summary.cards_added += 1;
         }
 
-        for r in &col.revlog {
+        for r in col.revlog.iter().filter(|_| keep_progress) {
             let Some(&cid) = card_map.get(&r.card_id) else { continue };
             tx.execute(
                 "insert or ignore into revlog (id, card_id, ease, ivl, last_ivl, factor, time, rtype) values (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -1282,6 +1322,27 @@ impl Store {
         }
         tx.commit()?;
         Ok(nid)
+    }
+}
+
+/// A card as if nobody had studied it yet. New cards keep their order;
+/// studied ones go after them, ordered by their id.
+fn reset_card(c: &Card) -> Card {
+    let order = if c.ctype == 0 { c.due.max(0) } else { 1_000_000 + c.id % 1_000_000 };
+    Card {
+        ctype: 0,
+        queue: if c.queue == -1 { -1 } else { 0 },
+        due: order,
+        ivl: 0,
+        factor: 0,
+        reps: 0,
+        lapses: 0,
+        left: 0,
+        odue: 0,
+        odid: 0,
+        deck_id: if c.odid != 0 { c.odid } else { c.deck_id },
+        data: String::new(),
+        ..c.clone()
     }
 }
 

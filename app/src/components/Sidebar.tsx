@@ -1,7 +1,10 @@
-import { DeckNode, HomeStats, flattenDecks } from "../api";
+import { DeckNode, HomeStats, Profile, flattenDecks } from "../api";
+import { Avatar } from "./Profiles";
 import { Mascot } from "./Mascot";
 
 export function Sidebar({
+  profile,
+  onSwitchProfile,
   decks,
   stats,
   activeId,
@@ -12,6 +15,8 @@ export function Sidebar({
   current,
   onNav,
 }: {
+  profile: Profile;
+  onSwitchProfile: () => void;
   decks: DeckNode[];
   stats: HomeStats | null;
   activeId: number | null;
@@ -28,6 +33,14 @@ export function Sidebar({
       <button className="logo" onClick={onHome}>
         <Mascot size={40} />
         TicoTico
+      </button>
+      <button className="who" style={{ borderColor: profile.color }} onClick={onSwitchProfile} title="Trocar de perfil">
+        <Avatar profile={profile} size={40} />
+        <span className="who-text">
+          <small>Estudando como</small>
+          <b>{profile.name}</b>
+        </span>
+        <span className="who-switch">Trocar</span>
       </button>
       <div className="streak">
         <b>{stats?.streak ?? 0}</b>

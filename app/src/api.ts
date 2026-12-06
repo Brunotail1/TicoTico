@@ -110,7 +110,39 @@ export interface NoteEdit {
   suspended: boolean;
 }
 
+export interface Profile {
+  id: string;
+  name: string;
+  color: string;
+  created: number;
+  volume: number;
+}
+
+export interface ProfilesView {
+  profiles: Profile[];
+  last_used: string | null;
+  current: string | null;
+}
+
+export interface PackageInfo {
+  notes: number;
+  cards: number;
+  studied_cards: number;
+  reviews: number;
+  media: number;
+  decks: string[];
+}
+
+export const PROFILE_COLORS = ["#C2410C", "#2563EB", "#16A34A", "#9333EA", "#DB2777", "#0891B2", "#CA8A04", "#475569"];
+
 export const api = {
+  profiles: () => invoke<ProfilesView>("profiles"),
+  createProfile: (name: string, color: string) => invoke<Profile>("create_profile", { name, color }),
+  updateProfile: (id: string, name: string, color: string) => invoke<Profile>("update_profile", { id, name, color }),
+  deleteProfile: (id: string) => invoke<void>("delete_profile", { id }),
+  selectProfile: (id: string) => invoke<Profile>("select_profile", { id }),
+  setVolume: (volume: number) => invoke<void>("set_volume", { volume }),
+  inspectPackage: (path: string) => invoke<PackageInfo>("inspect_package", { path }),
   deckTree: () => invoke<DeckNode[]>("deck_tree"),
   homeStats: () => invoke<HomeStats>("home_stats"),
   studyCounts: (deckId: number) => invoke<StudyCounts>("study_counts", { deckId }),
@@ -118,7 +150,8 @@ export const api = {
   answerCard: (cardId: number, rating: number, timeMs: number) =>
     invoke<void>("answer_card", { cardId, rating, timeMs }),
   suspendCard: (cardId: number) => invoke<void>("suspend_card", { cardId }),
-  importPackage: (path: string) => invoke<ImportSummary>("import_package", { path }),
+  importPackage: (path: string, keepProgress: boolean) =>
+    invoke<ImportSummary>("import_package", { path, keepProgress }),
   notetypes: () => invoke<NotetypeInfo[]>("notetypes"),
   addNote: (notetypeId: number, deckId: number, fields: string[], tags: string) =>
     invoke<number>("add_note", { notetypeId, deckId, fields, tags }),

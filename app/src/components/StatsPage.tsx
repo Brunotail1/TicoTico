@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import { api, DeckNode, Stats, flattenDecks } from "../api";
+import { Mascot } from "./Mascot";
 
 // Sequential ramp (one hue, light to dark) for answers per day.
 const RAMP = ["#F5F5F4", "#FED7AA", "#FDBA74", "#FB923C", "#EA580C", "#9A3412"];
@@ -105,7 +106,7 @@ function Forecast({ data }: { data: number[] }) {
   );
 }
 
-export function StatsPage({ decks }: { decks: DeckNode[] }) {
+export function StatsPage({ decks, profileName }: { decks: DeckNode[]; profileName: string }) {
   const [deckId, setDeckId] = useState<number | null>(null);
   const [stats, setStats] = useState<Stats | null>(null);
   const flat = useMemo(() => flattenDecks(decks), [decks]);
@@ -148,14 +149,26 @@ export function StatsPage({ decks }: { decks: DeckNode[] }) {
               <span>revisões em 30 dias</span>
             </div>
           </div>
-          <div className="panel">
-            <h2>Seus dias de estudo</h2>
-            <Heatmap data={stats.heatmap} />
-          </div>
-          <div className="panel">
-            <h2>Revisões nos próximos 30 dias</h2>
-            <Forecast data={stats.forecast} />
-          </div>
+          {stats.heatmap.some((d) => d[1] > 0) ? (
+            <div className="panel">
+              <h2>Seus dias de estudo</h2>
+              <Heatmap data={stats.heatmap} />
+            </div>
+          ) : (
+            <div className="panel stats-empty">
+              <Mascot size={72} />
+              <div>
+                <h2>Ainda não há histórico, {profileName}</h2>
+                <p className="sub">Suas estatísticas aparecem aqui conforme você estuda. Responda a primeira carta e o calendário começa a se pintar.</p>
+              </div>
+            </div>
+          )}
+          {stats.forecast.some((n) => n > 0) && (
+            <div className="panel">
+              <h2>Revisões nos próximos 30 dias</h2>
+              <Forecast data={stats.forecast} />
+            </div>
+          )}
           <div className="panel">
             <h2>Suas cartas</h2>
             <div className="tiles small">

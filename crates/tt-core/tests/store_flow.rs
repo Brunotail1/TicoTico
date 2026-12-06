@@ -12,7 +12,7 @@ fn import_study_and_reimport() {
     let Some(colpkg) = fixture("user_legacy.colpkg") else { return };
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let s = store.import_package(&colpkg, |_, _| {}).unwrap();
+    let s = store.import_package(&colpkg, true, |_, _| {}).unwrap();
     println!("{s:?}");
     assert_eq!(s.notes_added, 3871);
     assert_eq!(s.cards_added, 3871);
@@ -38,7 +38,7 @@ fn import_study_and_reimport() {
 
     // reimport a modern package of the same collection: nothing duplicated
     if let Some(modern) = fixture("modern_book1.apkg") {
-        let s2 = store.import_package(&modern, |_, _| {}).unwrap();
+        let s2 = store.import_package(&modern, true, |_, _| {}).unwrap();
         println!("{s2:?}");
         assert_eq!(s2.notes_added, 0);
         assert_eq!(s2.cards_added, 0);
@@ -50,7 +50,7 @@ fn modern_import_fresh() {
     let Some(modern) = fixture("modern_book1.apkg") else { return };
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let s = store.import_package(&modern, |_, _| {}).unwrap();
+    let s = store.import_package(&modern, true, |_, _| {}).unwrap();
     assert!(s.notes_added > 500);
     let tree = store.deck_tree().unwrap();
     assert!(!tree.is_empty());
@@ -121,4 +121,25 @@ fn stats_browse_edit_media_backup() {
         std::thread::sleep(std::time::Duration::from_millis(1100));
     }
     assert_eq!(std::fs::read_dir(&bdir).unwrap().count(), 2);
+}
+
+#[test]
+fn import_without_progress_starts_clean() {
+    let Some(colpkg) = fixture("user_legacy.colpkg") else { return };
+    let info = tt_core::store::inspect_package(&colpkg).unwrap();
+    assert_eq!(info.cards, 3871);
+    assert!(info.studied_cards > 0);
+    assert!(info.reviews > 0);
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.import_package(&colpkg, false, |_, _| {}).unwrap();
+    let st = store.stats(None).unwrap();
+    assert_eq!(st.streak, 0);
+    assert_eq!(st.studied_today, 0);
+    assert_eq!(st.reviews_30d, 0);
+    assert!(st.heatmap.iter().all(|d| d.1 == 0));
+    assert_eq!(st.learning + st.young + st.mature, 0);
+    assert_eq!(st.new_cards + st.suspended, 3871);
+    let tree = store.deck_tree().unwrap();
+    assert_eq!(tree[0].review_count + tree[0].learn_count, 0);
 }
