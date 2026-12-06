@@ -12,7 +12,7 @@ fn import_study_and_reimport() {
     let Some(colpkg) = fixture("user_legacy.colpkg") else { return };
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let s = store.import_package(&colpkg, |_, _| {}).unwrap();
+    let s = store.import_package(&colpkg, true, |_, _| {}).unwrap();
     println!("{s:?}");
     assert_eq!(s.notes_added, 3871);
     assert_eq!(s.cards_added, 3871);
@@ -38,7 +38,7 @@ fn import_study_and_reimport() {
 
     // reimport a modern package of the same collection: nothing duplicated
     if let Some(modern) = fixture("modern_book1.apkg") {
-        let s2 = store.import_package(&modern, |_, _| {}).unwrap();
+        let s2 = store.import_package(&modern, true, |_, _| {}).unwrap();
         println!("{s2:?}");
         assert_eq!(s2.notes_added, 0);
         assert_eq!(s2.cards_added, 0);
@@ -50,7 +50,7 @@ fn modern_import_fresh() {
     let Some(modern) = fixture("modern_book1.apkg") else { return };
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(dir.path()).unwrap();
-    let s = store.import_package(&modern, |_, _| {}).unwrap();
+    let s = store.import_package(&modern, true, |_, _| {}).unwrap();
     assert!(s.notes_added > 500);
     let tree = store.deck_tree().unwrap();
     assert!(!tree.is_empty());
@@ -73,4 +73,96 @@ fn create_notes() {
     let c = store.next_card(tree[0].id).unwrap().unwrap();
     assert_eq!(c.intervals.len(), 4);
     println!("{:?}", c.intervals);
+}
+
+#[test]
+fn stats_browse_edit_media_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("col")).unwrap();
+    let deck = store.get_or_create_deck("Inglês", 1).unwrap();
+    let basic = store.notetypes().unwrap().into_iter().find(|n| n.name == "Básico").unwrap();
+    store.add_note(basic.id, deck, &["apple 100%".into(), "maçã".into()], "frutas").unwrap();
+    store.add_note(basic.id, deck, &["house".into(), "casa".into()], "").unwrap();
+
+    let rows = store.browse("100%", None, 50).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text, "apple 100%");
+    assert_eq!(rows[0].due_label, "nova");
+    assert_eq!(store.browse("frutas", Some(deck), 50).unwrap().len(), 1);
+    assert_eq!(store.browse("", None, 50).unwrap().len(), 2);
+
+    let card = store.next_card(deck).unwrap().unwrap();
+    store.answer_card(card.card_id, 3, 3000).unwrap();
+    let st = store.stats(None).unwrap();
+    assert_eq!(st.studied_today, 1);
+    assert_eq!(st.streak, 1);
+    assert_eq!(st.heatmap.len(), 182);
+    assert_eq!(st.heatmap.last().unwrap().1, 1);
+
+    let e = store.note_for_edit(rows[0].card_id).unwrap();
+    assert_eq!(e.fields, vec!["apple 100%", "maçã"]);
+    store.update_note(e.note_id, &["apple".into(), "maçã (fruta)".into()], "x").unwrap();
+    assert_eq!(store.note_for_edit(rows[0].card_id).unwrap().fields[1], "maçã (fruta)");
+    store.set_suspended(rows[0].card_id, true).unwrap();
+    assert!(store.note_for_edit(rows[0].card_id).unwrap().suspended);
+    store.delete_note(e.note_id).unwrap();
+    assert_eq!(store.browse("", None, 50).unwrap().len(), 1);
+
+    let src = dir.path().join("som.mp3");
+    std::fs::write(&src, b"ID3abc").unwrap();
+    assert_eq!(store.add_media_file(&src).unwrap(), "som.mp3");
+    assert_eq!(store.add_media_file(&src).unwrap(), "som.mp3");
+    std::fs::write(&src, b"ID3xyz").unwrap();
+    assert_eq!(store.add_media_file(&src).unwrap(), "som-1.mp3");
+
+    let bdir = dir.path().join("backups");
+    for _ in 0..3 {
+        store.backup(&bdir, 2).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+    }
+    assert_eq!(std::fs::read_dir(&bdir).unwrap().count(), 2);
+}
+
+#[test]
+fn import_without_progress_starts_clean() {
+    let Some(colpkg) = fixture("user_legacy.colpkg") else { return };
+    let info = tt_core::store::inspect_package(&colpkg).unwrap();
+    assert_eq!(info.cards, 3871);
+    assert!(info.studied_cards > 0);
+    assert!(info.reviews > 0);
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(dir.path()).unwrap();
+    store.import_package(&colpkg, false, |_, _| {}).unwrap();
+    let st = store.stats(None).unwrap();
+    assert_eq!(st.streak, 0);
+    assert_eq!(st.studied_today, 0);
+    assert_eq!(st.reviews_30d, 0);
+    assert!(st.heatmap.iter().all(|d| d.1 == 0));
+    assert_eq!(st.learning + st.young + st.mature, 0);
+    assert_eq!(st.new_cards + st.suspended, 3871);
+    let tree = store.deck_tree().unwrap();
+    assert_eq!(tree[0].review_count + tree[0].learn_count, 0);
+}
+
+#[test]
+fn copy_decks_from_other_profile() {
+    let Some(colpkg) = fixture("user_legacy.colpkg") else { return };
+    let a = tempfile::tempdir().unwrap();
+    let mut sa = Store::open(a.path()).unwrap();
+    sa.import_package(&colpkg, true, |_, _| {}).unwrap();
+    drop(sa);
+    let b = tempfile::tempdir().unwrap();
+    let mut sb = Store::open(b.path()).unwrap();
+    let s = sb.copy_from_collection(a.path().join("collection.db")).unwrap();
+    assert_eq!(s.cards_added, 3871);
+    assert_eq!(s.decks, vec!["4000 Essential English Words".to_string()]);
+    let st = sb.stats(None).unwrap();
+    assert_eq!(st.reviews_30d, 0);
+    assert_eq!(st.learning + st.young + st.mature, 0);
+    let tree = sb.deck_tree().unwrap();
+    assert_eq!(tree[0].children.len(), 7);
+    assert!(sb.next_card(tree[0].id).unwrap().is_some());
+    // copying again adds nothing
+    let again = sb.copy_from_collection(a.path().join("collection.db")).unwrap();
+    assert_eq!(again.cards_added, 0);
 }

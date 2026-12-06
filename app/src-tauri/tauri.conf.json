@@ -1,0 +1,62 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "TicoTico",
+  "version": "1.0.0",
+  "identifier": "app.ticotico.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "TicoTico",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 900,
+        "minHeight": 640,
+        "center": true,
+        "dragDropEnabled": true
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["msi", "nsis"],
+    "publisher": "TicoTico",
+    "shortDescription": "Flashcards para estudar inglês",
+    "longDescription": "TicoTico abre baralhos .apkg e coleções .colpkg com texto, imagens, áudio e progresso.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "fileAssociations": [
+      {
+        "ext": ["apkg"],
+        "name": "Baralho de flashcards",
+        "description": "Baralho de flashcards",
+        "role": "Editor"
+      },
+      {
+        "ext": ["colpkg"],
+        "name": "Coleção de flashcards",
+        "description": "Coleção de flashcards",
+        "role": "Editor"
+      }
+    ],
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "languages": ["PortugueseBR"], "installMode": "currentUser" },
+      "wix": { "language": "pt-BR" }
+    }
+  }
+}

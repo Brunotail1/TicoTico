@@ -85,6 +85,35 @@ pub struct ImportSummary {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PackageInfo {
+    pub notes: usize,
+    pub cards: usize,
+    /// Cards that were already studied by whoever made the file.
+    pub studied_cards: usize,
+    pub reviews: usize,
+    pub media: usize,
+    pub decks: Vec<String>,
+}
+
+/// Looks inside a package without importing it.
+pub fn inspect_package(path: impl AsRef<Path>) -> Result<PackageInfo> {
+    let mut pkg = Package::open(path)?;
+    let tmp = pkg.extract_collection()?;
+    let col = read_collection(tmp.path())?;
+    let used: HashSet<i64> = col.cards.iter().map(|c| if c.odid != 0 { c.odid } else { c.deck_id }).collect();
+    let mut decks: Vec<String> = col.decks.iter().filter(|d| used.contains(&d.id)).map(|d| d.name.clone()).collect();
+    decks.sort();
+    Ok(PackageInfo {
+        notes: col.notes.len(),
+        cards: col.cards.len(),
+        studied_cards: col.cards.iter().filter(|c| c.ctype != 0).count(),
+        reviews: col.revlog.len(),
+        media: pkg.media.len(),
+        decks,
+    })
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DeckNode {
     pub id: i64,
     pub name: String,
@@ -118,6 +147,58 @@ pub struct StudyCounts {
     pub new_count: u32,
     pub learn_count: u32,
     pub review_count: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HomeStats {
+    /// Consecutive days with at least one review, ending today or yesterday.
+    pub streak: u32,
+    pub reviewed_today: u32,
+    pub total_cards: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Stats {
+    pub streak: u32,
+    pub studied_today: u32,
+    pub minutes_today: u32,
+    /// (day number, answers) for the last 182 days, oldest first.
+    pub heatmap: Vec<(i64, u32)>,
+    /// Cards due on each of the next 30 days (index 0 = today, includes overdue).
+    pub forecast: Vec<u32>,
+    /// Share of review answers in the last 30 days that weren't "Again" (0..1), if any.
+    pub retention: Option<f32>,
+    pub reviews_30d: u32,
+    pub new_cards: u32,
+    pub learning: u32,
+    pub young: u32,
+    pub mature: u32,
+    pub suspended: u32,
+    pub today: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BrowseRow {
+    pub card_id: i64,
+    pub note_id: i64,
+    pub text: String,
+    pub deck: String,
+    pub notetype: String,
+    pub queue: i8,
+    pub ivl: i64,
+    /// "nova", "hoje", "em 3 dias", "suspensa"…
+    pub due_label: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct NoteEdit {
+    pub note_id: i64,
+    pub notetype: String,
+    pub field_names: Vec<String>,
+    pub fields: Vec<String>,
+    pub tags: String,
+    pub deck_id: i64,
+    pub suspended: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -169,12 +250,19 @@ impl Store {
     /// Opens (creating if needed) a collection inside `dir`.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let dir = dir.as_ref();
-        std::fs::create_dir_all(dir.join("media"))?;
+        Self::open_with_media(dir, dir.join("media"))
+    }
+
+    /// Opens a collection whose media lives in a (possibly shared) folder.
+    pub fn open_with_media(dir: impl AsRef<Path>, media_dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = dir.as_ref();
+        std::fs::create_dir_all(dir)?;
+        std::fs::create_dir_all(media_dir.as_ref())?;
         let conn = Connection::open(dir.join("collection.db"))?;
         conn.pragma_update(None, "journal_mode", "wal")?;
         conn.pragma_update(None, "foreign_keys", "off")?;
         conn.execute_batch(SCHEMA)?;
-        let store = Store { conn, media_dir: dir.join("media") };
+        let store = Store { conn, media_dir: media_dir.as_ref().to_path_buf() };
         store.ensure_defaults()?;
         Ok(store)
     }
@@ -369,9 +457,12 @@ impl Store {
 
     // ------------------------------------------------------------ import
 
+    /// Imports a package. With `keep_progress` false every card starts as new
+    /// and the file's review history is left out.
     pub fn import_package(
         &mut self,
         path: impl AsRef<Path>,
+        keep_progress: bool,
         mut progress: impl FnMut(&str, f32),
     ) -> Result<ImportSummary> {
         progress("Abrindo arquivo", 0.0);
@@ -528,6 +619,7 @@ impl Store {
                 card_map.insert(c.id, id);
                 continue;
             }
+            let c = &if keep_progress { c.clone() } else { reset_card(c) };
             let src_deck = if c.odid != 0 { c.odid } else { c.deck_id };
             let deck_id = *deck_map.get(&src_deck).unwrap_or(&fallback_deck);
             let raw_due = if c.odid != 0 && c.odue != 0 { c.odue } else { c.due };
@@ -600,7 +692,7 @@ impl Store {
             summary.cards_added += 1;
         }
 
-        for r in &col.revlog {
+        for r in col.revlog.iter().filter(|_| keep_progress) {
             let Some(&cid) = card_map.get(&r.card_id) else { continue };
             tx.execute(
                 "insert or ignore into revlog (id, card_id, ease, ivl, last_ivl, factor, time, rtype) values (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -723,6 +815,265 @@ impl Store {
             Ok(out)
         }
         build(self, &decks, None, &totals)
+    }
+
+    pub fn home_stats(&self) -> Result<HomeStats> {
+        let mut days: Vec<i64> = self
+            .conn
+            .prepare("select distinct id / 1000 from revlog where id > ? order by id desc")?
+            .query_map([(now_secs() - 400 * 86_400) * 1000], |r| r.get::<_, i64>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+            .into_iter()
+            .map(day_number)
+            .collect();
+        days.dedup();
+        let today = today();
+        let mut streak = 0u32;
+        let mut expect = if days.first() == Some(&today) { today } else { today - 1 };
+        for d in days {
+            if d == expect {
+                streak += 1;
+                expect -= 1;
+            } else if d < expect {
+                break;
+            }
+        }
+        let reviewed_today: u32 = self.conn.query_row(
+            "select coalesce(sum(new_done + rev_done), 0) from daily where day = ?",
+            [today],
+            |r| r.get(0),
+        )?;
+        let total_cards: u32 = self.conn.query_row("select count(*) from cards", [], |r| r.get(0))?;
+        Ok(HomeStats { streak, reviewed_today, total_cards })
+    }
+
+    pub fn stats(&self, deck_id: Option<i64>) -> Result<Stats> {
+        let today = today();
+        let now = now_secs();
+        let filter = match deck_id {
+            Some(d) => format!("deck_id in ({})", Self::id_list(&self.subtree_ids(d)?)),
+            None => "1".to_string(),
+        };
+        let card_filter = format!("card_id in (select id from cards where {filter})");
+        let since = (now - 190 * 86_400) * 1000;
+        let mut per_day: HashMap<i64, u32> = HashMap::new();
+        let mut time_today = 0i64;
+        let mut studied_today = 0u32;
+        for row in self
+            .conn
+            .prepare(&format!("select id, time from revlog where id > ? and {card_filter}"))?
+            .query_map([since], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+        {
+            let (id, t) = row?;
+            let d = day_number(id / 1000);
+            *per_day.entry(d).or_default() += 1;
+            if d == today {
+                time_today += t;
+                studied_today += 1;
+            }
+        }
+        let heatmap = (today - 181..=today).map(|d| (d, per_day.get(&d).copied().unwrap_or(0))).collect();
+        let mut streak = 0u32;
+        let mut d = if per_day.contains_key(&today) { today } else { today - 1 };
+        while per_day.contains_key(&d) {
+            streak += 1;
+            d -= 1;
+        }
+
+        let mut forecast = vec![0u32; 30];
+        for row in self
+            .conn
+            .prepare(&format!(
+                "select queue, due from cards where {filter} and queue in (1, 2, 3)"
+            ))?
+            .query_map([], |r| Ok((r.get::<_, i8>(0)?, r.get::<_, i64>(1)?)))?
+        {
+            let (q, due) = row?;
+            let day = if q == 1 { day_number(due) } else { due };
+            let idx = (day - today).max(0);
+            if idx < 30 {
+                forecast[idx as usize] += 1;
+            }
+        }
+
+        let (reviews_30d, passed): (u32, u32) = self.conn.query_row(
+            &format!("select count(*), coalesce(sum(ease > 1), 0) from revlog where rtype = 1 and id > ? and {card_filter}"),
+            [(now - 30 * 86_400) * 1000],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let count = |extra: &str| -> Result<u32> {
+            Ok(self.conn.query_row(&format!("select count(*) from cards where {filter} and {extra}"), [], |r| r.get(0))?)
+        };
+        Ok(Stats {
+            streak,
+            studied_today,
+            minutes_today: (time_today / 60_000) as u32,
+            heatmap,
+            forecast,
+            retention: (reviews_30d > 0).then(|| passed as f32 / reviews_30d as f32),
+            reviews_30d,
+            new_cards: count("queue = 0")?,
+            learning: count("queue in (1, 3)")?,
+            young: count("queue = 2 and ivl < 21")?,
+            mature: count("queue = 2 and ivl >= 21")?,
+            suspended: count("queue < 0")?,
+            today,
+        })
+    }
+
+    // ------------------------------------------------------------ browsing & editing
+
+    pub fn browse(&self, query: &str, deck_id: Option<i64>, limit: u32) -> Result<Vec<BrowseRow>> {
+        let today = today();
+        let mut sql = String::from(
+            "select c.id, n.id, n.fields, d.name, t.name, t.sort_field, c.queue, c.ivl, c.due, c.ctype
+             from cards c join notes n on n.id = c.note_id join decks d on d.id = c.deck_id
+             join notetypes t on t.id = n.notetype_id where 1",
+        );
+        if let Some(d) = deck_id {
+            sql.push_str(&format!(" and c.deck_id in ({})", Self::id_list(&self.subtree_ids(d)?)));
+        }
+        let mut args: Vec<String> = vec![];
+        for word in query.split_whitespace().take(6) {
+            sql.push_str(" and (n.fields like ? escape '\\' or n.tags like ? escape '\\')");
+            let w = format!("%{}%", word.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+            args.push(w.clone());
+            args.push(w);
+        }
+        sql.push_str(&format!(" order by n.id desc, c.ord limit {limit}"));
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args.iter()), |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, usize>(5)?,
+                r.get::<_, i8>(6)?,
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, i8>(9)?,
+            ))
+        })?;
+        let mut out = vec![];
+        for row in rows {
+            let (card_id, note_id, fields, deck, notetype, sort, queue, ivl, due, ctype) = row?;
+            let parts: Vec<&str> = fields.split(FIELD_SEP).collect();
+            let raw = parts.get(sort).or(parts.first()).copied().unwrap_or("");
+            let mut text = crate::template::strip_html(raw);
+            text = SOUND_TAG.replace_all(&text, "").trim().to_string();
+            if text.chars().count() > 80 {
+                text = text.chars().take(80).collect::<String>() + "…";
+            }
+            let due_label = match queue {
+                q if q < 0 => "suspensa".to_string(),
+                0 => "nova".to_string(),
+                1 => "aprendendo".to_string(),
+                _ => {
+                    let days = due - today;
+                    match days {
+                        d if d <= 0 => "hoje".into(),
+                        1 => "amanhã".into(),
+                        d => format!("em {d} dias"),
+                    }
+                }
+            };
+            let _ = ctype;
+            out.push(BrowseRow { card_id, note_id, text, deck, notetype, queue, ivl, due_label });
+        }
+        Ok(out)
+    }
+
+    pub fn note_for_edit(&self, card_id: i64) -> Result<NoteEdit> {
+        let (note_id, deck_id, queue): (i64, i64, i8) =
+            self.conn.query_row("select note_id, deck_id, queue from cards where id = ?", [card_id], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?;
+        let (ntid, fields, tags): (i64, String, String) = self.conn.query_row(
+            "select notetype_id, fields, tags from notes where id = ?",
+            [note_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let nt = self.notetype(ntid)?;
+        let mut values: Vec<String> = fields.split(FIELD_SEP).map(|s| s.to_string()).collect();
+        values.resize(nt.fields.len(), String::new());
+        Ok(NoteEdit { note_id, notetype: nt.name, field_names: nt.fields, fields: values, tags, deck_id, suspended: queue < 0 })
+    }
+
+    pub fn update_note(&self, note_id: i64, fields: &[String], tags: &str) -> Result<()> {
+        let ntid: i64 = self.conn.query_row("select notetype_id from notes where id = ?", [note_id], |r| r.get(0))?;
+        let nt = self.notetype(ntid)?;
+        let mut values = fields.to_vec();
+        values.resize(nt.fields.len(), String::new());
+        self.conn.execute(
+            "update notes set fields = ?, tags = ?, mtime = ? where id = ?",
+            params![values.join(&FIELD_SEP.to_string()), tags.trim(), now_secs(), note_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_note(&self, note_id: i64) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("delete from revlog where card_id in (select id from cards where note_id = ?)", [note_id])?;
+        tx.execute("delete from cards where note_id = ?", [note_id])?;
+        tx.execute("delete from notes where id = ?", [note_id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn move_note_cards(&self, note_id: i64, deck_id: i64) -> Result<()> {
+        self.conn.execute("update cards set deck_id = ? where note_id = ?", params![deck_id, note_id])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ media & backups
+
+    /// Copies a file into the media folder and returns the name to use in fields.
+    pub fn add_media_file(&self, src: &Path) -> Result<String> {
+        let bytes = std::fs::read(src)?;
+        let name = src
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(safe_media_name)
+            .ok_or_else(|| Error::Other("nome de arquivo inválido".into()))?;
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((s, e)) => (s.to_string(), format!(".{e}")),
+            None => (name.clone(), String::new()),
+        };
+        let mut candidate = name.clone();
+        let mut i = 1;
+        loop {
+            let dest = self.media_dir.join(&candidate);
+            match std::fs::read(&dest) {
+                Ok(existing) if existing == bytes => return Ok(candidate),
+                Ok(_) => {
+                    candidate = format!("{stem}-{i}{ext}");
+                    i += 1;
+                }
+                Err(_) => {
+                    std::fs::write(&dest, &bytes)?;
+                    return Ok(candidate);
+                }
+            }
+        }
+    }
+
+    /// Writes a copy of the database into `dir`, keeping the newest `keep` copies.
+    pub fn backup(&self, dir: &Path, keep: usize) -> Result<PathBuf> {
+        std::fs::create_dir_all(dir)?;
+        let name = format!("colecao-{}.db", Local::now().format("%Y-%m-%d-%H%M%S"));
+        let dest = dir.join(name);
+        self.conn.backup(rusqlite::MAIN_DB, &dest, None)?;
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("colecao-") && n.ends_with(".db")).unwrap_or(false))
+            .collect();
+        files.sort();
+        while files.len() > keep {
+            let _ = std::fs::remove_file(files.remove(0));
+        }
+        Ok(dest)
     }
 
     // ------------------------------------------------------------ studying
@@ -974,12 +1325,142 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Copies every deck, note and card from another profile's collection,
+    /// as new cards: nobody else's progress or history comes along.
+    /// Notes this profile already has (same guid) are skipped.
+    pub fn copy_from_collection(&mut self, other_db: impl AsRef<Path>) -> Result<ImportSummary> {
+        let path = other_db.as_ref().to_string_lossy().to_string();
+        self.conn.execute("attach database ? as src", [&path])?;
+        let res = self.copy_from_attached();
+        let _ = self.conn.execute("detach database src", []);
+        res
+    }
+
+    fn copy_from_attached(&mut self) -> Result<ImportSummary> {
+        let mut summary = ImportSummary::default();
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("insert or ignore into deck_configs select * from src.deck_configs", [])?;
+        tx.execute("insert or ignore into notetypes select * from src.notetypes", [])?;
+
+        let mut deck_map: HashMap<i64, i64> = HashMap::new();
+        {
+            let mut st = tx.prepare(
+                "select id, name, config_id, description from src.decks d
+                 where exists (select 1 from src.cards c where c.deck_id = d.id)
+                    or exists (select 1 from src.decks o join src.cards c on c.deck_id = o.id where o.name like d.name || '::%')
+                 order by name",
+            )?;
+            let rows: Vec<(i64, String, i64, String)> =
+                st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?.collect::<std::result::Result<_, _>>()?;
+            for (id, name, cfg, desc) in rows {
+                let cfg = if tx.query_row("select count(*) from deck_configs where id=?", [cfg], |r| r.get::<_, i64>(0))? > 0 { cfg } else { 1 };
+                let new_id = get_or_create_deck(&tx, &name, cfg)?;
+                if !desc.is_empty() {
+                    tx.execute("update decks set description = ? where id = ? and description = ''", params![desc, new_id])?;
+                }
+                if !name.contains("::") {
+                    summary.decks.push(name.clone());
+                }
+                deck_map.insert(id, new_id);
+            }
+        }
+
+        let mut note_map: HashMap<i64, i64> = HashMap::new();
+        {
+            let mut next_note_id = next_id(&tx, "notes")?;
+            let mut st = tx.prepare("select id, guid, notetype_id, mtime, tags, fields from src.notes order by id")?;
+            let rows: Vec<(i64, String, i64, i64, String, String)> = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            for (id, guid, ntid, mtime, tags, fields) in rows {
+                let have: bool = tx.query_row("select count(*) from notes where guid = ?", [&guid], |r| r.get::<_, i64>(0))? > 0;
+                if have {
+                    summary.notes_skipped += 1;
+                    continue;
+                }
+                let taken: bool = tx.query_row("select count(*) from notes where id = ?", [id], |r| r.get::<_, i64>(0))? > 0;
+                let new_id = if taken {
+                    next_note_id += 1;
+                    next_note_id
+                } else {
+                    id
+                };
+                tx.execute(
+                    "insert into notes (id, guid, notetype_id, mtime, tags, fields) values (?, ?, ?, ?, ?, ?)",
+                    params![new_id, guid, ntid, mtime, tags, fields],
+                )?;
+                note_map.insert(id, new_id);
+                summary.notes_added += 1;
+            }
+        }
+
+        {
+            let base: i64 = tx.query_row("select coalesce(max(due), 0) + 1 from cards where ctype = 0", [], |r| r.get(0))?;
+            let now = now_secs();
+            let mut next_card_id = next_id(&tx, "cards")?;
+            let mut st = tx.prepare("select id, note_id, deck_id, ord, ctype, queue, due from src.cards order by id")?;
+            let rows: Vec<(i64, i64, i64, i64, i64, i64, i64)> = st
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
+                .collect::<std::result::Result<_, _>>()?;
+            let fallback = match deck_map.values().next() {
+                Some(d) => *d,
+                None => get_or_create_deck(&tx, "Importados", 1)?,
+            };
+            for (id, nid, did, ord, ctype, queue, due) in rows {
+                let Some(&new_nid) = note_map.get(&nid) else { continue };
+                let order = if ctype == 0 { due.max(0) } else { 1_000_000 + id % 1_000_000 };
+                let queue = if queue == -1 { -1 } else { 0 };
+                let taken: bool = tx.query_row("select count(*) from cards where id = ?", [id], |r| r.get::<_, i64>(0))? > 0;
+                let new_id = if taken {
+                    next_card_id += 1;
+                    next_card_id
+                } else {
+                    id
+                };
+                tx.execute(
+                    "insert into cards (id, note_id, deck_id, ord, mtime, ctype, queue, due, ivl, factor, reps, lapses, left, flags)
+                     values (?, ?, ?, ?, ?, 0, ?, ?, 0, 0, 0, 0, 0, 0)",
+                    params![new_id, new_nid, *deck_map.get(&did).unwrap_or(&fallback), ord, now, queue, base + order],
+                )?;
+                summary.cards_added += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(summary)
+    }
+}
+
+/// A card as if nobody had studied it yet. New cards keep their order;
+/// studied ones go after them, ordered by their id.
+fn reset_card(c: &Card) -> Card {
+    let order = if c.ctype == 0 { c.due.max(0) } else { 1_000_000 + c.id % 1_000_000 };
+    Card {
+        ctype: 0,
+        queue: if c.queue == -1 { -1 } else { 0 },
+        due: order,
+        ivl: 0,
+        factor: 0,
+        reps: 0,
+        lapses: 0,
+        left: 0,
+        odue: 0,
+        odid: 0,
+        deck_id: if c.odid != 0 { c.odid } else { c.deck_id },
+        data: String::new(),
+        ..c.clone()
+    }
+}
+
 fn new_guid() -> String {
     use rand::Rng;
     const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!#$%&()*+,-./:;<=>?@[]^_`{|}~";
     let mut rng = rand::rng();
     (0..10).map(|_| CHARS[rng.random_range(0..CHARS.len())] as char).collect()
 }
+
+static SOUND_TAG: once_cell::sync::Lazy<regex::Regex> =
+    once_cell::sync::Lazy::new(|| regex::Regex::new(r"\[sound:[^\]]*\]").unwrap());
 
 pub fn safe_media_name(name: &str) -> Option<String> {
     let n = name.trim();

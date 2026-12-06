@@ -6,7 +6,7 @@ license.workspace = true
 description = "TicoTico core: collection storage, .apkg/.colpkg import, scheduling"
 
 [dependencies]
-rusqlite = { version = "0.37", features = ["bundled", "collation"] }
+rusqlite = { version = "0.37", features = ["bundled", "collation", "backup"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 zstd = "0.13"
 serde = { version = "1", features = ["derive"] }
